@@ -6,6 +6,7 @@ uniform sampler2D u_tex2;   // 256x1 curves: r,g,b with master baked in
 uniform sampler3D u_tex3;   // imported .cube LUT
 uniform float u_lut_size, u_lut_amount, u_lut_input, u_wide;
 uniform float u_mirror, u_pixelate, u_split, u_glitch, u_halftone, u_dots, u_duotone, u_crt, u_edges;
+uniform float u_print_c, u_print_m, u_print_y, u_density, u_rich, u_bleach, u_skin, u_chem, u_flicker, u_tick;
 uniform float u_bits, u_dither, u_palette, u_hue;
 uniform vec3 u_duo_dark, u_duo_light;
 uniform float u_s_on, u_strength, u_f_expand, u_seed;
@@ -97,6 +98,28 @@ vec3 turnHue(vec3 c, float t) {                          // rotate around grey, 
   vec3 o = c * k + cross(n, c) * s + n * dot(n, c) * (1.0 - k);
   return clamp(o + (lum(c) - lum(o)), 0.0, 1.0);
 }
+// The darkroom stage: works on dye density, the way an enlarger and a developing tank do.
+vec3 darkroom(vec3 c) {
+  vec3 lin = max(toLinear(clamp(c, 0.0, 1.0)), 2e-4), D = -log10v(lin);
+  float mx = max(lin.r, max(lin.g, lin.b)), s = (mx - min(lin.r, min(lin.g, lin.b))) / mx, m = min(D.r, min(D.g, D.b));
+  float deep = smoothstep(0.45, 0.9, s);
+  // More dye makes colour stronger and darker together. Digital saturation makes it stronger and brighter.
+  // Measured from the clearest layer, because dye can only ever take light away.
+  D = m + (D - m) * (1.0 + 0.3 * u_density + 0.35 * u_rich * deep) + s * 0.16 * u_density + deep * 0.1 * u_rich;
+  // Silver left in the print by skipping the bleach.
+  float g = -log10v(vec3(lum(lin))).x;
+  D = mix(D, vec3(g), u_bleach * 0.5) + u_bleach * 0.62 * (g - 0.72);
+  // Printer lights. Paper white stays white.
+  D += vec3(u_print_c, u_print_m, u_print_y) * 0.2 * smoothstep(0.0, 0.3, D);
+  return toSrgb(exp10v(-max(D, 0.0)));
+}
+vec3 skinBias(vec3 c) {
+  vec3 h = rgb2hsv(clamp(c, 0.0, 1.0));
+  float w = smoothstep(-0.01, 0.025, h.x) * (1.0 - smoothstep(0.1, 0.15, h.x)) * smoothstep(0.1, 0.22, h.y) * (1.0 - smoothstep(0.65, 0.85, h.y)) * smoothstep(0.12, 0.3, h.z);
+  float k = u_skin * w;
+  h.x = fract(h.x - 0.016 * k + 1.0); h.y *= 1.0 - 0.2 * k; h.z = pow(h.z, 1.0 - 0.28 * k);
+  return hsv2rgb(h);
+}
 float seg(vec2 p, vec2 a, vec2 b) {
   vec2 pa = p - a, ba = b - a;
   return length(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0));
@@ -168,6 +191,8 @@ void main() {
     c *= 1.0 - u_edges * smoothstep(0.12, 0.6, g);
   }
 
+  if (abs(u_print_c) + abs(u_print_m) + abs(u_print_y) + abs(u_density) + abs(u_rich) + u_bleach > 0.001) c = darkroom(c);
+  if (abs(u_skin) > 0.001) c = skinBias(c);
   c = mix(toSrgb(compressHi(texture(u_tex1, at).rgb, u_f_expand)), c, u_strength);
   c = clamp(c, 0.0, 1.0);
 
@@ -244,6 +269,18 @@ void main() {
     vec3 leak = warm * a + mix(warm, vec3(1.0, 0.86, 0.55), 0.7) * b * exp(-pow((e.y - pos) * 2.4, 2.0));
     c = 1.0 - (1.0 - clamp(c, 0.0, 1.0)) * (1.0 - clamp(leak * u_leak, 0.0, 1.0));
   }
+
+  if (u_chem > 0.0) {
+    // Instant film gone wrong: paste that didn't reach the corners, roller streaks, blotches.
+    vec2 q = suv * per; float e = min(min(suv.x * per.x, (1.0 - suv.x) * per.x), min(suv.y * per.y, (1.0 - suv.y) * per.y * 1.6));
+    vec3 blot = noise3(q * 2.3 + 7.0, sd + 90u), streak = noise3(vec2(suv.x * per.x * 13.0, suv.y * 0.6), sd + 91u);
+    c += (blot * vec3(0.05, 0.035, 0.05) + streak * vec3(0.02, 0.028, 0.045) * smoothstep(-0.2, 1.0, streak.z)) * u_chem;
+    c = mix(c, c * 0.86 + vec3(0.10, 0.075, 0.05), u_chem * smoothstep(0.6, 1.6, blot.x + 0.6));
+    float corner = length(max(abs(suv - 0.5) * 2.0 - 0.72, 0.0)) * 3.0;
+    float dry = 1.0 - smoothstep(0.0, 0.035, e - 0.015 - 0.05 * corner * u_chem * (0.6 + 0.4 * blot.y) - 0.012 * noise3(q * 16.0, sd + 92u).x);
+    c = mix(c, mix(vec3(0.33, 0.20, 0.13), vec3(0.90, 0.84, 0.70), smoothstep(0.0, 1.0, dry * dry)), dry * smoothstep(0.0, 0.5, u_chem));
+  }
+  if (u_flicker * u_tick > 0.0) c *= 1.0 + u_flicker * 0.09 * noise3(vec2(u_tick * 0.61, 1.3), 201u).x;
 
   if (u_dust > 0.0) {
     vec2 q = suv * per;

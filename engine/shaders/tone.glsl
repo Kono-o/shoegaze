@@ -1,6 +1,10 @@
 // Lightroom-style light and detail controls plus local masks, all scene-linear.
 uniform sampler2D u_tex0;   // developed image
 uniform sampler2D u_tex1;   // blurred log-luminance (mean, mean of squares)
+uniform sampler2D u_tex2;   // painted masks, one per channel, over the whole picture
+uniform vec4 u_crop;
+uniform float u_srcAspect, u_f_expand;
+uniform float u_squash, u_squash_range, u_squash_colour, u_skin_soft;
 uniform float u_contrast, u_highlights, u_shadows, u_whites, u_blacks;
 uniform float u_sharp, u_texture, u_clarity, u_dehaze, u_vibrance, u_saturation, u_range;
 uniform vec3 u_mix_r, u_mix_g, u_mix_b;
@@ -10,8 +14,12 @@ float maskWeight(int o, vec2 uv) {
   int kind = int(u_mask[o] + 0.5);
   if (kind == 0) return 0.0;
   vec2 a = vec2(u_mask[o + 1], u_mask[o + 2]), b = vec2(u_mask[o + 3], u_mask[o + 4]);
+  if (kind == 3) {
+    float p = texture(u_tex2, uv)[o / 14];
+    return u_mask[o + 6] > 0.5 ? 1.0 - p : p;
+  }
   float feather = clamp(u_mask[o + 5], 0.02, 1.0), w;
-  vec2 asp = vec2(u_aspect, 1.0);
+  vec2 asp = vec2(u_srcAspect, 1.0);
   if (kind == 1) {            // linear: full strength at a, fades out by b
     vec2 ab = (b - a) * asp;
     float t = dot((uv - a) * asp, ab) / max(dot(ab, ab), 1e-5);
@@ -28,7 +36,7 @@ void main() {
   float ev = 0.0, mTemp = 0.0, mCon = 0.0, mSat = 0.0, mHi = 0.0, mSh = 0.0, mCl = 0.0;
   for (int i = 0; i < 4; i++) {
     int o = i * 14;
-    float w = maskWeight(o, v_uv);
+    float w = maskWeight(o, u_crop.xy + v_uv * u_crop.zw);   // masks stay put when the crop changes
     if (w <= 0.0) continue;
     ev += w * u_mask[o + 7]; mTemp += w * u_mask[o + 8]; mCon += w * u_mask[o + 9];
     mSat += w * u_mask[o + 10]; mHi += w * u_mask[o + 11]; mSh += w * u_mask[o + 12];
@@ -68,6 +76,16 @@ void main() {
     float dn = me - n / 8.0, df = me - f / 8.0;
     l += clamp(dn, -0.4, 0.4) * u_sharp * 1.8 + clamp(df, -0.5, 0.5) * u_texture * 0.8;
   }
+  if (u_skin_soft > 0.0) {
+    // Evens out skin-coloured areas at blotch size. Pores, lashes and edges stay.
+    float hi_ = max(c.r, max(c.g, c.b)) + 1e-4, s_ = (hi_ - min(c.r, min(c.g, c.b))) / hi_;
+    float skinny = step(c.b, c.g) * step(c.g, c.r) * smoothstep(0.08, 0.25, s_) * (1.0 - smoothstep(0.65, 0.85, s_)) * smoothstep(-6.0, -4.0, base);
+    float mean = 0.0;
+    vec2 r3 = u_px * max(u_short / 1600.0, 0.7) * 5.0;
+    for (int i = 0; i < 12; i++) { float th = float(i) * 2.39996; mean += log2(lum(texture(u_tex0, v_uv + vec2(cos(th), sin(th)) * r3 * sqrt(float(i) + 1.0)).rgb) + 0.002); }
+    float blotch = mean / 12.0 + ev - l0;
+    l += blotch * exp(-blotch * blotch * 9.0) * skinny * u_skin_soft * 0.8;
+  }
   c *= exp2(l - l0);
 
   if (abs(u_dehaze) > 0.001) {
@@ -84,5 +102,13 @@ void main() {
   float skin = smoothstep(0.0, 0.25, (c.r - c.b) / (mx + 1e-4)) * step(c.b, c.g) * step(c.g, c.r);
   float sat = 1.0 + u_saturation + mSat + u_vibrance * (1.0 - s) * (1.0 - 0.5 * skin);
   c = max(mix(vec3(y), c, max(sat, 0.0)), 0.0);
+  if (u_squash > 0.0) {
+    // Film compression: bright light is pressed towards the middle before it reaches the film, never clipped.
+    float W = 1.0 + u_f_expand, m = max(c.r, max(c.g, c.b)), knee = mix(0.55, 0.05, u_squash_range);
+    if (m > knee) {
+      float x = (m - knee) / (W - knee), to = knee + (W - knee) * x / (1.0 + 3.0 * u_squash * x);
+      c = mix(vec3(lum(c)), c, 1.0 - (1.0 - u_squash_colour) * u_squash * 0.8 * smoothstep(0.0, 0.8, x)) * to / m;
+    }
+  }
   o_color = vec4(c, 1.0);
 }

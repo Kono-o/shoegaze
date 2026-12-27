@@ -1,11 +1,11 @@
 {
   "passes": [
-    {"id": "develop", "shader": "develop", "in": ["@src"]},
+    {"id": "develop", "shader": "develop", "in": ["@src", "@second"]},
     {"id": "defocus", "shader": "defocus", "in": ["develop"], "when": ["blur"]},
     {"id": "guide0", "shader": "guide", "in": ["defocus"], "short": 270},
     {"id": "guide1", "shader": "blur", "in": ["guide0"], "short": 270, "set": {"u_dir": [1, 0], "u_radius": 0.03}},
     {"id": "guide", "shader": "blur", "in": ["guide1"], "short": 270, "set": {"u_dir": [0, 1], "u_radius": 0.03}},
-    {"id": "tone", "shader": "tone", "in": ["defocus", "guide"]},
+    {"id": "tone", "shader": "tone", "in": ["defocus", "guide", "@brush"]},
     {"id": "bright", "shader": "bright", "in": ["tone"], "short": 540},
     {"id": "halo1", "shader": "blur", "in": ["bright"], "short": 540, "set": {"u_dir": [1, 0]}, "bind": {"u_radius": "h_radius"}},
     {"id": "halo", "shader": "blur", "in": ["halo1"], "short": 540, "set": {"u_dir": [0, 1]}, "bind": {"u_radius": "h_radius"}},

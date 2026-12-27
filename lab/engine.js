@@ -43,6 +43,9 @@ export class Engine {
     for (const f of FILES) this.programs[f] = this.#program(f);
     this.curveTex = this.#texture(256, 1, gl.RGBA16F);
     this.setLut(null);
+    this.black = this.#texture(1, 1, gl.RGBA8);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    this.extra = {};
   }
 
   #program(name) {
@@ -107,6 +110,17 @@ export class Engine {
     this.src = { tex, w, h };
   }
 
+  /** '@brush' (painted masks, one per channel) or '@second' (double exposure). Null clears it. */
+  setExtra(name, img) {
+    const gl = this.gl;
+    if (this.extra[name]) gl.deleteTexture(this.extra[name]);
+    delete this.extra[name];
+    if (!img) return;
+    this.extra[name] = this.#texture(img.width, img.height, gl.RGBA8);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, img);
+  }
+
   size(values, maxLong) {
     let sw = this.src.w, sh = this.src.h;
     if (Math.round(values.rot90) % 2) [sw, sh] = [sh, sw];
@@ -117,7 +131,7 @@ export class Engine {
       inset: [l / (iw + l + r), t / (ih + t + b), r / (iw + l + r), b / (ih + t + b)] };
   }
 
-  render(values, maxLong = 1600) {
+  render(values, maxLong = 1600, tick = 0) {
     const gl = this.gl, S = this.size(values, maxLong), aspect = S.w / S.h;
     this.frame = (this.frame ?? 0) + 1;
     gl.bindTexture(gl.TEXTURE_2D, this.curveTex);
@@ -144,14 +158,14 @@ export class Engine {
       gl.viewport(0, 0, w, h);
       const builtin = {
         u_px: [1 / w, 1 / h], u_res: [w, h], u_aspect: aspect, u_short: Math.min(w, h),
-        u_srcMatrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], u_srcAspect: S.srcAspect, u_inset: S.inset, u_tick: 0, u_wide: 0, u_lut_size: this.lutSize, u_lut_amount: this.hasLut ? values.lut_amount : 0,
+        u_srcMatrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], u_srcAspect: S.srcAspect, u_inset: S.inset, u_tick: tick, u_wide: 0, u_lut_size: this.lutSize, u_lut_amount: this.hasLut ? values.lut_amount : 0,
         u_jpegScale: Math.min(1, S.w / mp) ** 2, ...p.set,
       };
       p.in.forEach((id, n) => {
         const key = alias[id] ?? id;
         gl.activeTexture(gl.TEXTURE0 + n);
         if (key === '@lut') gl.bindTexture(gl.TEXTURE_3D, this.lutTex);
-        else gl.bindTexture(gl.TEXTURE_2D, key === '@src' ? this.src.tex : key === '@curve' ? this.curveTex : live[key].tex);
+        else gl.bindTexture(gl.TEXTURE_2D, key === '@src' ? this.src.tex : key === '@curve' ? this.curveTex : key[0] === '@' ? this.extra[key] ?? this.black : live[key].tex);
         builtin[`u_tex${n}`] = n;
       });
       for (const [name, u] of Object.entries(uniforms)) {

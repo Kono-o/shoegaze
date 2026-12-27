@@ -7,7 +7,7 @@ uniform sampler2D u_tex1;   // halation
 uniform sampler2D u_tex2;   // wide bloom
 uniform float u_f_mode;     // 0 none, 1 negative + print, 2 slide, 3 black & white
 uniform float u_s_on, u_f_expand;
-uniform float u_h_amount, u_bloom, u_mist;
+uniform float u_h_amount, u_bloom, u_mist, u_mist_type;
 uniform vec3 u_h_color;
 uniform float u_f_contrast, u_f_coupler, u_f_cross, u_f_dye, u_f_pmax, u_f_push;
 uniform vec3 u_f_gamma, u_f_shift, u_f_cast, u_f_paper, u_f_mix, u_f_tone;
@@ -76,7 +76,12 @@ void main() {
   c += wide * u_bloom * 0.5;
   if (u_streak + u_star > 0.0) c += texture(u_tex3, v_uv).rgb;
   vec3 veil = wide * 0.5 + vec3(lum(wide)) * 0.25;
-  c = mix(c, c * 0.82 + veil + 0.012, u_mist);
+  int fog = int(u_mist_type + 0.5);
+  if (fog == 0) c = mix(c, c * 0.82 + veil + 0.012, u_mist);
+  else {                                                 // black mist glows without greying the shadows
+    veil *= smoothstep(0.03, 0.7, lum(wide)) * (fog == 2 ? vec3(1.18, 1.0, 0.72) : fog == 3 ? vec3(1.2, 0.84, 1.04) : vec3(1.0));
+    c = mix(c, c * 0.9 + veil * 1.1, u_mist);
+  }
 
   if (u_infrared > 0.0) {
     // Infrared colour film: leaves reflect hard, and every channel slides down one.
@@ -102,7 +107,10 @@ void main() {
                      u_f_cross * 0.25, u_f_cross * 0.4, 1.0 - u_f_cross * 0.75);
   if (mode == 3) c = vec3(max(dot(c, u_f_mix), 0.0));
   else c = max(cross_ * c, 0.0);
-  vec3 x = log10v(c / GREY + 0.0008) + u_f_push * 0.30103;
+  // Pushing develops thin negatives for longer: more contrast, more grain, and layers that drift apart.
+  // Pulling does the reverse. The meter makes up most of the exposure.
+  float dev = 1.0 + 0.15 * u_f_push;
+  vec3 x = (log10v(c / GREY + 0.0008) + vec3(0.03, 0.0, -0.035) * u_f_push) * dev + u_f_push * 0.1;
 
   // Dye absorption: rows are what each output channel loses to C, M, Y dye.
   float k = mode == 3 ? 0.0 : u_f_dye;
@@ -111,7 +119,7 @@ void main() {
                   0.01 * k, 0.07 * k, 1.0);
   vec3 pg = inverse(dye) * vec3(-log(GREY) / LN10);      // dye amounts that print neutral grey
   vec3 s0 = clamp(pg / u_f_pmax, 0.05, 0.95);
-  vec3 grainN = grainField(v_uv) * u_grain;
+  vec3 grainN = grainField(v_uv) * u_grain * exp2(0.45 * u_f_push);
 
   vec3 P;
   if (mode == 2) {

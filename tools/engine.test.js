@@ -13,10 +13,11 @@ const chart = `(() => { const c = document.createElement('canvas'); c.width = 96
   x.fillStyle = '#000'; x.fillRect(0, 427, 960, 213); x.fillStyle = '#fff'; x.fillRect(460, 500, 40, 40); return c.toDataURL('image/png'); })()`;
 before(async () => { b = await openBench(); await b.page.evaluate(`window.load(${chart})`); });
 after(() => b?.close());
-const pixels = async (recipe, long = 960) => {
-  const r = await b.page.evaluate(([r, l]) => window.pixels(r, l), [recipe, long]);
+const pixels = async (recipe, long = 960, tick = 0) => {
+  const r = await b.page.evaluate(([r, l, t]) => window.pixels(r, l, t), [recipe, long, tick]);
+  r.b = Buffer.from(r.b, 'base64');
   // readPixels starts at the bottom row
-  return { ...r, at: (x, y) => { const i = ((r.h - 1 - Math.round(y * (r.h - 1))) * r.w + Math.round(x * (r.w - 1))) * 4; return r.b.slice(i, i + 3); } };
+  return { ...r, at: (x, y) => { const i = ((r.h - 1 - Math.round(y * (r.h - 1))) * r.w + Math.round(x * (r.w - 1))) * 4; return [...r.b.subarray(i, i + 3)]; } };
 };
 const patch = (p, x, y, n = 9) => {
   const s = [0, 0, 0];
@@ -51,7 +52,7 @@ test('strength 0 brings a film look back to the untouched photo', async () => {
 });
 test('every look renders: finite, not blank, keeps bright above dark', async () => {
   for (const l of data.looks.looks) {
-    const p = await pixels({ look: l.id, params: { frame: 0, leak: 0, vignette: 0, l_distort: 0, mirror: 0, glitch: 0, reeded: 0, fisheye: 0, blur: 0 } }, 480);
+    const p = await pixels({ look: l.id, params: { frame: 0, leak: 0, vignette: 0, l_distort: 0, mirror: 0, glitch: 0, reeded: 0, fisheye: 0, blur: 0, bits: 8, chem: 0 } }, 480);
     const dark = patch(p, 0.12, 0.17), mid = patch(p, 0.5, 0.17), light = patch(p, 0.88, 0.17);
     const y = c => c[0] * 0.21 + c[1] * 0.72 + c[2] * 0.07;
     assert.ok(y(dark) < y(mid) && y(mid) < y(light), `${l.id}: ${[dark, mid, light].map(y)}`);
@@ -92,5 +93,42 @@ test('camera log LUTs see 18% grey where the makers put it', async () => {
   await b.page.evaluate(t => window.lut(t), cube(17, (...c) => c));
   for (const [input, want] of [[1, 0.391], [2, 0.4106]]) { const g = (await pixels({ look: 'clean', params: { lut_input: input } })).at(118 / 255, 0.15)[1] / 255; assert.ok(Math.abs(g - want) < 0.008, `${input}: ${g}`); }
   await b.page.evaluate(() => window.lut(null));
+});
+test('masks stay on the same spot when the crop changes', async () => {
+  const mask = Array(56).fill(0); [2, 0.75, 0.17, 0.08, 0.12, 0.3, 0, -3].forEach((v, i) => { mask[i] = v; });
+  const p = await pixels({ look: 'clean', photo: { mask, crop: [0.5, 0, 0.5, 0.33] } });
+  assert.ok(p.at(0.5, 0.5)[0] < 110 && p.at(0.95, 0.5)[0] > 235, `${p.at(0.5, 0.5)} ${p.at(0.95, 0.5)}`);
+});
+const painted = (w, h, js) => `(() => { const c = document.createElement('canvas'); c.width = ${w}; c.height = ${h}; const x = c.getContext('2d'); ${js}; return c.toDataURL('image/png'); })()`;
+test('a painted mask changes only what was painted', async () => {
+  const mask = Array(56).fill(0); mask[14] = 3; mask[14 + 7] = 2;   // second mask reads the green channel
+  await b.page.evaluate(`window.extra('@brush', ${painted(64, 64, "x.fillStyle='#000'; x.fillRect(0,0,64,64); x.fillStyle='#0f0'; x.fillRect(0,0,16,16)")})`);
+  const p = await pixels({ look: 'clean', photo: { mask } }), a = (await b.page.evaluate(() => window.extra('@brush', null)), await pixels({ look: 'clean' }));
+  assert.ok(p.at(0.15, 0.1)[0] - a.at(0.15, 0.1)[0] > 25); assert.ok(Math.abs(p.at(0.6, 0.1)[0] - a.at(0.6, 0.1)[0]) < 3);
+});
+test('healing removes a lamp and keeps the light around it, turned or not', async () => {
+  const heal = Array(60).fill(0); [0.5, 0.8125, 0.2, 0.8125, 0.07].forEach((v, i) => { heal[i] = v; });
+  assert.ok((await pixels({ look: 'clean' })).at(0.5, 0.8125)[0] > 240);
+  assert.ok((await pixels({ look: 'clean', photo: { heal, heal_n: 1 } })).at(0.5, 0.8125)[0] < 20);
+  const c = await pixels({ look: 'clean', photo: { heal, heal_n: 1, crop: [0.25, 0.5, 0.5, 0.5] } });
+  assert.ok(c.at(0.5, 0.625)[0] < 20, `${c.at(0.5, 0.625)}`);
+});
+test('a double exposure adds both pictures', async () => {
+  await b.page.evaluate(`window.extra('@second', ${painted(96, 64, "x.fillStyle='#000'; x.fillRect(0,0,96,64); x.fillStyle='#fff'; x.fillRect(0,40,40,24)")})`);
+  const p = await pixels({ look: 'clean', photo: { double: 1 } }); await b.page.evaluate(() => window.extra('@second', null));
+  assert.ok(p.at(0.2, 0.9)[0] > 180 && p.at(0.8, 0.9)[0] < 8 && p.at(0.5, 0.8125)[0] > 180);
+});
+test('darkroom tools do what their names say', async () => {
+  const clean = await pixels({ look: 'clean' }), look = async params => pixels({ look: 'clean', params });
+  const sum = c => c[0] + c[1] + c[2], red = [0.06, 0.5], grey = [0.5, 0.15];
+  const dense = await look({ density: 1 }); assert.ok(sum(patch(dense, ...red)) < sum(patch(clean, ...red)) - 25, 'dense colour is darker');
+  assert.ok(Math.abs(sum(patch(dense, ...grey)) - sum(patch(clean, ...grey))) < 6, 'and leaves grey alone');
+  const sil = await look({ bleach: 1 }), spread = c => Math.max(...c) - Math.min(...c); assert.ok(spread(patch(sil, ...red)) < spread(patch(clean, ...red)), 'silver mutes colour');
+  const cy = patch(await look({ print_c: 1 }), ...grey); assert.ok(cy[0] < cy[1] - 10, 'cyan light removes red');
+  const sq = await look({ squash: 1 }); assert.ok(sq.at(0.97, 0.15)[0] < clean.at(0.97, 0.15)[0] - 10 && Math.abs(sq.at(0.1, 0.15)[0] - clean.at(0.1, 0.15)[0]) < 4, 'only highlights are pressed');
+});
+test('gate weave and flicker move video and never touch a still', async () => {
+  const r = { look: 'clean', params: { weave: 1, flicker: 1 } }, still = await pixels(r), clean = await pixels({ look: 'clean' }), a = await pixels(r, 960, 5), c = await pixels(r, 960, 40);
+  assert.equal(Buffer.compare(still.b, clean.b), 0); assert.ok(Buffer.compare(a.b, c.b) !== 0 && Buffer.compare(a.b, clean.b) !== 0);
 });
 test('the browser reported no errors', () => assert.deepEqual(b.errors.filter(e => !e.includes('404')), []));

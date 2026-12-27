@@ -9,11 +9,13 @@ window.load = async url => { const i = new Image(); i.src = url; await i.decode(
 window.shoot = (recipe, long, type = 'image/jpeg', q = 0.93) => {
   engine.render(resolve(data, recipe), long); return document.getElementById('c').toDataURL(type, q);
 };
-window.pixels = (recipe, long) => {
-  engine.render(resolve(data, recipe), long);
+window.pixels = (recipe, long, tick = 0) => {
+  engine.render(resolve(data, recipe), long, tick);
   const g = engine.gl, w = engine.canvas.width, h = engine.canvas.height, b = new Uint8Array(w * h * 4);
-  g.readPixels(0, 0, w, h, g.RGBA, g.UNSIGNED_BYTE, b); return { w, h, b: Array.from(b) };
+  g.readPixels(0, 0, w, h, g.RGBA, g.UNSIGNED_BYTE, b); let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768));
+  return { w, h, b: btoa(s) };
 };
+window.extra = async (name, url) => { if (!url) return engine.setExtra(name, null); const i = new Image(); i.src = url; await i.decode(); engine.setExtra(name, i); };
 window.lut = t => engine.setLut(t ? parseCube(t) : null);
 window.ready = true;
 </script>

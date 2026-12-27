@@ -1,6 +1,9 @@
 // Source photo or camera frame -> scene-linear light.
 // Geometry, lens faults, white balance, exposure, flash.
 uniform SRC_SAMPLER u_tex0;
+uniform sampler2D u_tex1;     // first frame of a double exposure
+uniform float u_double, u_heal_n, u_weave, u_tick;
+uniform float u_heal[60];     // 12 spots: to x, y, from x, y, radius (short-side units)
 uniform mat4 u_srcMatrix;     // SurfaceTexture transform; identity for stills
 uniform vec4 u_crop;          // x, y, w, h in the upright image
 uniform float u_srcAspect;    // upright source width / height
@@ -9,7 +12,8 @@ uniform float u_l_distort, u_l_ca, u_l_soft, u_l_shake, u_l_angle;
 uniform float u_fisheye, u_swirl, u_ripple, u_reeded, u_reeds, u_squeeze;
 uniform float u_exposure, u_temp, u_tint, u_f_expand, u_flash;
 
-vec2 srcUv(vec2 uv) {
+// Where a point of the finished frame sits in the whole, level, upright picture.
+vec2 level(vec2 uv) {
   vec2 c = u_crop.xy + uv * u_crop.zw;
   if (abs(u_straighten) > 1e-4) {
     float a = radians(u_straighten), s = sin(a), k = cos(a);
@@ -18,14 +22,42 @@ vec2 srcUv(vec2 uv) {
     q = mat2(k, s, -s, k) * q * zoom;
     c = q / vec2(u_srcAspect, 1.0) + 0.5;
   }
+  return c;
+}
+vec2 turned(vec2 c) {
   if (u_flip > 0.5) c.x = 1.0 - c.x;
   int r = int(u_rot90 + 0.5);
   if (r == 1) c = vec2(c.y, 1.0 - c.x);
   else if (r == 2) c = 1.0 - c;
   else if (r == 3) c = vec2(1.0 - c.y, c.x);
-  return (u_srcMatrix * vec4(c, 0.0, 1.0)).xy;
+  return c;
 }
-vec3 fetch(vec2 uv) { return toLinear(texture(u_tex0, srcUv(uv)).rgb); }
+vec3 plain(vec2 c) {
+  vec2 t = turned(c);
+  vec3 a = toLinear(texture(u_tex0, (u_srcMatrix * vec4(t, 0.0, 1.0)).xy).rgb);
+  // Two exposures on one frame: the light simply adds up.
+  if (u_double > 0.0) a = a * (1.0 - 0.35 * u_double) + toLinear(texture(u_tex1, t).rgb) * 0.75 * u_double;
+  return a;
+}
+// Healing: borrow texture from a clean spot, but keep the light and colour of the place being fixed.
+vec3 heal(vec2 c) {
+  vec3 o = plain(c);
+  vec2 per = vec2(max(u_srcAspect, 1.0), max(1.0 / u_srcAspect, 1.0));
+  int n = int(u_heal_n + 0.5);
+  for (int i = 0; i < n; i++) {
+    vec2 to = vec2(u_heal[i * 5], u_heal[i * 5 + 1]), from = vec2(u_heal[i * 5 + 2], u_heal[i * 5 + 3]);
+    float r = u_heal[i * 5 + 4], d = length((c - to) * per);
+    if (r <= 0.0 || d >= r) continue;
+    vec3 a = vec3(0.0), b = vec3(0.0);
+    for (int k = 0; k < 10; k++) {
+      float th = float(k) * 0.6283185; vec2 q = vec2(cos(th), sin(th)) * r / per;
+      a += plain(to + q); b += plain(from + q);
+    }
+    o = mix(o, plain(c - to + from) * clamp((a + 0.004) / (b + 0.004), 0.25, 4.0), 1.0 - smoothstep(r * 0.72, r, d));
+  }
+  return o;
+}
+vec3 fetch(vec2 uv) { vec2 c = level(uv); return u_heal_n > 0.5 ? heal(c) : plain(c); }
 
 // Coordinates that leave the picture fold back in, so warps never show an empty edge.
 vec2 fold(vec2 p) { return 1.0 - abs(1.0 - mod(abs(p), 2.0)); }
@@ -51,6 +83,11 @@ vec2 warp(vec2 uv) {
 }
 
 vec3 lens(vec2 uv0) {
+  // Film never sits quite still in the gate. Moving pictures only.
+  if (u_weave * u_tick > 0.0) {
+    float t = u_tick * 0.35;
+    uv0 = 0.5 + (uv0 - 0.5) * (1.0 - 0.02 * u_weave) + noise3(vec2(t, 3.7), 200u).xy * vec2(0.0022, 0.0038) * u_weave;
+  }
   vec2 uv = uv0;
   if (u_fisheye + abs(u_swirl) + u_ripple + u_reeded + abs(u_squeeze) > 0.001) uv = warp(uv0);
   vec2 d = uv - 0.5;
