@@ -28,6 +28,8 @@ data class Recipe(
     val own: Look? = null,
     /** Id of an imported LUT, applied after the look. */
     val lut: String? = null,
+    /** Brush strokes for painted areas. */
+    val strokes: List<Stroke> = emptyList(),
 ) {
     fun with(p: Param, v: List<Float>) =
         if (p.photo) copy(photo = photo + (p.id to v)) else copy(params = params + (p.id to v))
@@ -37,11 +39,11 @@ data class Recipe(
         params = if (l.lut != null) emptyMap() else params.filterKeys { it.startsWith("lut_") })
 }
 
-class Values(private val map: Map<String, FloatArray>, val curves: Curves, val lut: String? = null) {
+class Values(private val map: Map<String, FloatArray>, val curves: Curves, val lut: String? = null, val strokes: List<Stroke> = emptyList()) {
     operator fun get(id: String): FloatArray? = map[id]
     fun f(id: String) = map.getValue(id)[0]
     val ids get() = map.keys
-    fun with(id: String, vararg v: Float) = Values(map + (id to v), curves, lut)
+    fun with(id: String, vararg v: Float) = Values(map + (id to v), curves, lut, strokes)
 }
 
 fun EngineData.lookOf(r: Recipe): Look = r.own?.takeIf { it.id == r.look } ?: look(r.look) ?: looks.first()
@@ -57,7 +59,7 @@ fun EngineData.resolve(r: Recipe): Values {
     }
     for (p in params) if (p.scalar) out.getValue(p.id).let { it[0] = it[0].coerceIn(p.min, p.max) }
     out["strength"] = floatArrayOf(r.strength.coerceIn(0f, 1f))
-    return Values(out, r.curves ?: look.curves ?: FLAT_CURVES, r.lut)
+    return Values(out, r.curves ?: look.curves ?: FLAT_CURVES, r.lut, r.strokes)
 }
 
 /** Fold a look plus every change made to it into one new look. */
@@ -101,6 +103,7 @@ fun Recipe.toJson() = JsonObject(buildMap {
     curves?.let { put("curve", it.json()) }
     own?.let { put("own", it.toJson()) }
     lut?.let { put("lut", JsonPrimitive(it)) }
+    if (strokes.isNotEmpty()) put("strokes", JsonArray(strokes.map { s -> JsonObject(mapOf("area" to JsonPrimitive(s.area), "r" to JsonPrimitive(s.r), "erase" to JsonPrimitive(s.erase), "pts" to JsonArray(s.pts.map(::JsonPrimitive)))) }))
 })
 
 fun recipeFromJson(o: JsonObject) = Recipe(
@@ -110,6 +113,7 @@ fun recipeFromJson(o: JsonObject) = Recipe(
     photo = o["photo"]?.jsonObject?.mapValues { it.value.floats() } ?: emptyMap(),
     curves = o["curve"]?.curves(), own = o["own"]?.jsonObject?.let(::lookFromJson),
     lut = o["lut"]?.jsonPrimitive?.content,
+    strokes = o.arr("strokes").map { it.jsonObject }.map { Stroke(it.num("area", 0f).toInt(), it.num("r", 0.05f), it["erase"]?.jsonPrimitive?.content == "true", it.arr("pts").floats()) },
 )
 
 private fun colour(e: JsonElement) = (0xFF000000 or e.jsonPrimitive.content.removePrefix("#").toLong(16)).toInt()

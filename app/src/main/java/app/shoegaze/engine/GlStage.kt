@@ -27,6 +27,9 @@ class GlStage(private val data: EngineData, name: String, private val luts: (Str
     private var idle: EGLSurface = EGL14.EGL_NO_SURFACE
     private var window: EGLSurface = EGL14.EGL_NO_SURFACE
     private var owner: Surface? = null
+    private var film: EGLSurface = EGL14.EGL_NO_SURFACE // the video encoder, while recording
+    private var filmW = 0
+    private var filmH = 0
     private var engine: GlEngine? = null
 
     private var viewW = 0
@@ -39,6 +42,8 @@ class GlStage(private val data: EngineData, name: String, private val luts: (Str
     private var slow = 0f
     private var liveLong = LIVE_MAX
     @Volatile private var values: Values? = null
+    /** Set to be told the live picture's histogram a few times a second. Called on the render thread. */
+    @Volatile var onTones: ((FloatArray) -> Unit)? = null
 
     init { post { start() } }
 
@@ -50,10 +55,11 @@ class GlStage(private val data: EngineData, name: String, private val luts: (Str
         val v = IntArray(2)
         check(EGL14.eglInitialize(display, v, 0, v, 1)) { "No EGL display" }
         val configs = arrayOfNulls<EGLConfig>(1); val n = IntArray(1)
-        EGL14.eglChooseConfig(display, intArrayOf(
-            EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
-            EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR,
-            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT, EGL14.EGL_NONE), 0, configs, 0, 1, n, 0)
+        val want = intArrayOf(EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
+            EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT)
+        // A recordable config lets the same context feed the video encoder. Photos work without one.
+        EGL14.eglChooseConfig(display, want + intArrayOf(EGLExt.EGL_RECORDABLE_ANDROID, 1, EGL14.EGL_NONE), 0, configs, 0, 1, n, 0)
+        if (configs[0] == null) EGL14.eglChooseConfig(display, want + EGL14.EGL_NONE, 0, configs, 0, 1, n, 0)
         config = checkNotNull(configs[0]) { "No OpenGL ES 3 on this phone" }
         context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
         check(context != EGL14.EGL_NO_CONTEXT) { "Could not start OpenGL ES 3" }
@@ -92,6 +98,23 @@ class GlStage(private val data: EngineData, name: String, private val luts: (Str
     /** Takes over [b] and frees it once the GPU has its own copy. */
     fun setBitmap(b: Bitmap) = post { dropCamera(); try { engine!!.setBitmap(b) } finally { b.recycle() }; hasPicture = true; draw() }
 
+    /** First frame of a double exposure; null clears it. Takes over the bitmap. */
+    fun setSecond(b: Bitmap?) = post { try { engine!!.setSecond(b) } finally { b?.recycle() }; if (camera == null) draw() }
+
+    /** Sends every live frame to [surface] too, until [stopFilm]. */
+    fun startFilm(surface: Surface, w: Int, h: Int) = post {
+        endFilm()
+        film = EGL14.eglCreateWindowSurface(display, config, surface, intArrayOf(EGL14.EGL_NONE), 0)
+        check(film != EGL14.EGL_NO_SURFACE) { "This phone can't record with looks" }
+        filmW = w; filmH = h; liveLong = minOf(maxOf(w, h), FILM_MAX); slow = 0f
+    }
+    /** Returns once the last frame has been handed over, so the encoder can be closed. */
+    suspend fun stopFilm() = suspendCancellableCoroutine { c -> if (!handler.post { runCatching { endFilm() }; c.resume(Unit) }) c.resume(Unit) }
+    private fun endFilm() {
+        if (film == EGL14.EGL_NO_SURFACE) return
+        current(idle); EGL14.eglDestroySurface(display, film); film = EGL14.EGL_NO_SURFACE; liveLong = minOf(liveLong, LIVE_MAX)
+    }
+
     /** Asks for a surface the camera can write into. [upW] x [upH] is the frame once turned upright. */
     fun openCamera(bufW: Int, bufH: Int, upW: Int, upH: Int, ready: (Surface, release: () -> Unit) -> Unit) = post {
         dropCamera()
@@ -124,12 +147,17 @@ class GlStage(private val data: EngineData, name: String, private val luts: (Str
     private fun draw() {
         val v = values ?: return
         val e = engine ?: return
-        if (window == EGL14.EGL_NO_SURFACE || !hasPicture || viewW == 0) return
-        current(window)
+        val seen = window != EGL14.EGL_NO_SURFACE && viewW > 0; val filming = film != EGL14.EGL_NO_SURFACE && camera != null
+        if (!hasPicture || !(seen || filming)) return
+        current(if (seen) window else film)
         val long = if (camera != null) liveLong else STILL_MAX
         val t = e.render(v, long, if (camera != null) frames % 997 else 0)
-        e.present(t, viewW, viewH, fill, clear)
-        EGL14.eglSwapBuffers(display, window)
+        if (camera != null && frames % 8 == 0) onTones?.invoke(e.tones(t))
+        if (seen) { e.present(t, viewW, viewH, fill, clear); EGL14.eglSwapBuffers(display, window) }
+        if (filming) {
+            current(film); e.present(t, filmW, filmH, true, BLACK)
+            EGLExt.eglPresentationTimeANDROID(display, film, System.nanoTime()); EGL14.eglSwapBuffers(display, film)
+        }
     }
 
     /** Full-quality render of the loaded still. */
@@ -146,7 +174,7 @@ class GlStage(private val data: EngineData, name: String, private val luts: (Str
 
     fun close() {
         handler.post {
-            dropCamera(); runCatching { dropWindow() }
+            dropCamera(); runCatching { endFilm() }; runCatching { dropWindow() }
             EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
             if (idle != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, idle)
             if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)
@@ -154,5 +182,5 @@ class GlStage(private val data: EngineData, name: String, private val luts: (Str
         thread.quitSafely()
     }
 
-    private companion object { const val LIVE_MAX = 1280; const val LIVE_MIN = 560; const val STILL_MAX = 1600 }
+    private companion object { const val LIVE_MAX = 1280; const val FILM_MAX = 1440; const val LIVE_MIN = 560; const val STILL_MAX = 1600; val BLACK = floatArrayOf(0f, 0f, 0f) }
 }

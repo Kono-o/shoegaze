@@ -42,10 +42,13 @@ data class Pass(
     val framed: Boolean, val whenOn: List<String>, val whenAny: List<String>, val set: Map<String, List<Float>>, val bind: Map<String, String>,
 )
 
+/** What a gauge of film changes: grain, glow, sharpness and how steady it runs. */
+data class Gauge(val label: String, val set: Map<String, Float>)
+
 class EngineData(
     val params: List<Param>, val groups: List<Pair<String, String>>, val frames: List<List<Float>>,
     val vibes: List<Vibe>, val categories: List<Pair<String, String>>, val looks: List<Look>,
-    val passes: List<Pass>, val shaders: Map<String, String>,
+    val passes: List<Pass>, val shaders: Map<String, String>, val gauges: List<Gauge>,
 ) {
     val byId = params.associateBy { it.id }
     fun look(id: String) = looks.firstOrNull { it.id == id }
@@ -71,6 +74,7 @@ class EngineData(
                 passes = passes,
                 shaders = (passes.map { it.shader } + listOf("common", "present")).distinct()
                     .associateWith { read("shaders/$it.glsl") },
+                gauges = p.arr("gauges").map { g -> Gauge(g.jsonObject.str("label"), g.jsonObject["set"]!!.jsonObject.mapValues { it.value.jsonPrimitive.float }) },
             )
         }
     }

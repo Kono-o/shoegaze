@@ -28,3 +28,9 @@ Things that make a look worth having:
 `lab/engine.js` and `GlEngine.kt` are the same small interpreter written twice. Change one and you must change the other. `resolve.js` and `Recipe.kt` are paired in the same way, and `engine/fixtures` checks that pair.
 
 Don't copy code from projects under licences that don't fit MPL-2.0, such as the GPL.
+
+# Releasing
+
+`tools/release.sh 0.0.2 notes.md` builds, checks and publishes a version. It needs the signing key, which only the maintainer has. Android refuses an update signed with a different key, so losing it means everyone has to reinstall.
+
+The app offers whatever GitHub calls the latest release. The APK's SHA-256 digest from GitHub has to match before it's installed.

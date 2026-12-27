@@ -1,0 +1,76 @@
+name: Check
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
+
+jobs:
+  engine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm test
+        env: { SOFTWARE: "1" }
+
+  app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew testDebugUnitTest lintDebug
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: screens, path: "app/build/screens\napp/build/reports" }
+
+  # Runs the app on a real Android: every look, the camera, video, and a whole in-app update.
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 34, 36]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Let the emulator use hardware
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Build an old and a new version with a throwaway key
+        run: |
+          mkdir -p /tmp/key out
+          keytool -genkeypair -keystore /tmp/key/k.jks -storetype PKCS12 -alias k -keyalg RSA -keysize 2048 -validity 30 -dname CN=test -storepass testing -keypass testing
+          printf 'storeFile=/tmp/key/k.jks\nstorePassword=testing\nkeyAlias=k\nkeyPassword=testing\n' > /tmp/key/signing.properties
+          for v in 0.0.1 0.0.9; do
+            ./gradlew assembleRelease -Pshoegaze.version=$v -Pshoegaze.signing=/tmp/key/signing.properties -Pshoegaze.feed=http://127.0.0.1:8765/latest.json
+            cp app/build/outputs/apk/release/app-release.apk /tmp/shoegaze-$v.apk
+          done
+          ./gradlew assembleDebug assembleDebugAndroidTest
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          ram-size: 4096M
+          disk-size: 6G
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back virtualscene -camera-front emulated
+          script: tools/on-android.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-${{ matrix.api }}
+          path: |
+            out
+            app/build/outputs/connected_android_test_additional_output
+            app/build/reports/androidTests

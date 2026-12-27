@@ -9,6 +9,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
@@ -19,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -74,12 +76,13 @@ fun StageView(stage: GlStage, modifier: Modifier, fill: Boolean, clear: Color) {
 }
 
 @Composable
-fun GlyphKey(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, on: Boolean = false) {
+fun GlyphKey(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, on: Boolean = false, dot: Boolean = false) {
     val b = LocalBody.current
     Box(modifier.size(48.dp).clip(KeyShape).background(if (on) b.ink else Color.Transparent)
         .clickable(enabled = enabled, role = Role.Button, onClickLabel = null, onClick = onClick).semantics { contentDescription = label }
         .alpha(if (enabled) 1f else 0.35f), contentAlignment = Alignment.Center) {
         Icon(icon, null, tint = if (on) b.shell else b.ink)
+        if (dot) Box(Modifier.align(Alignment.TopEnd).padding(8.dp).size(6.dp).clip(androidx.compose.foundation.shape.CircleShape).background(b.bloom))
     }
 }
 
@@ -184,56 +187,84 @@ fun FilePicture(file: File, stamp: Long, label: String?, modifier: Modifier, sca
     if (img != null) Image(img, label, modifier, contentScale = scale) else Box(modifier.background(LocalBody.current.groove))
 }
 
-/** A film box: what the look does on top, its label underneath. */
+/** A film box: what the look does on top, its label underneath. Hold it to star it. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun FilmBox(look: Look, picked: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun FilmBox(look: Look, picked: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, starred: Boolean = false, onStar: () -> Unit = {}) {
     val b = LocalBody.current; val assets = LocalContext.current.assets
     // Short phones give the space to the viewfinder instead.
     val tall = if (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 640) 34.dp else 76.dp
     val img = rememberPicture(look.id) { if (look.mine) null else assets.open("thumbs/${look.id}.webp").use(BitmapFactory::decodeStream) }
     Box(modifier.border(if (picked) 3.dp else 0.dp, if (picked) b.ink else Color.Transparent, androidx.compose.foundation.shape.RoundedCornerShape(9.dp)).padding(5.dp)) {
-        Column(Modifier.width(92.dp).height(tall + 50.dp).clip(BoxShape).background(Color(look.box)).selectable(picked, role = Role.RadioButton, onClick = onClick)) {
+        Column(Modifier.width(92.dp).height(tall + 50.dp).clip(BoxShape).background(Color(look.box)).combinedClickable(role = Role.RadioButton, onLongClickLabel = if (starred) "Remove star" else "Star", onLongClick = onStar, onClick = onClick).semantics { selected = picked }) {
             if (img != null) Image(img, null, Modifier.fillMaxWidth().height(tall), contentScale = ContentScale.Crop)
             else Box(Modifier.fillMaxWidth().height(tall).background(Color(look.ink)))
             Box(Modifier.fillMaxSize().padding(horizontal = 7.dp, vertical = 5.dp), contentAlignment = Alignment.CenterStart) {
                 Text(look.name, color = Color(look.ink), fontFamily = BoxFont, fontSize = 15.sp, lineHeight = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
+        if (starred) Icon(Glyphs.Star, "Starred", Modifier.align(Alignment.TopEnd).padding(4.dp).clip(BoxShape).background(Color(look.box)).padding(2.dp).size(14.dp), tint = Color(look.ink))
     }
 }
 
 @Composable
-fun LookShelf(categories: List<Pair<String, String>>, looks: List<Look>, picked: String, onPick: (Look) -> Unit, modifier: Modifier = Modifier, state: LazyListState = rememberLazyListState()) {
-    val sorted = remember(categories, looks) { categories.flatMap { (id, _) -> looks.filter { it.cat == id } } }
-    val shown = remember(categories, looks) { categories.filter { (id, _) -> looks.any { it.cat == id } } }
+fun LookShelf(categories: List<Pair<String, String>>, looks: List<Look>, picked: String, onPick: (Look) -> Unit, modifier: Modifier = Modifier, state: LazyListState = rememberLazyListState(),
+              stars: Set<String> = emptySet(), onStar: (Look) -> Unit = {}) {
+    // Starred looks get a shelf of their own at the front and keep their usual place too.
+    val sorted = remember(categories, looks, stars) { looks.filter { it.id in stars }.map { STARRED to it } + categories.flatMap { (id, _) -> looks.filter { it.cat == id }.map { id to it } } }
+    val shown = remember(categories, looks, stars) { (listOf(STARRED to "Starred") + categories).filter { (id, _) -> sorted.any { it.first == id } } }
     // Name the shelf the picked box is on while it's in view, otherwise whatever has been scrolled to.
     val first by remember(sorted, picked) { derivedStateOf {
         val seen = state.layoutInfo.visibleItemsInfo
-        val i = sorted.indexOfFirst { it.id == picked }
-        sorted.getOrNull(if (seen.any { it.index == i }) i else state.firstVisibleItemIndex)?.cat
+        val i = seen.firstOrNull { sorted.getOrNull(it.index)?.second?.id == picked }?.index
+        sorted.getOrNull(i ?: state.firstVisibleItemIndex)?.first
     } }
     var goTo by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) { sorted.indexOfFirst { it.id == picked }.let { if (it > 0) state.scrollToItem(maxOf(0, it - 1)) } }
-    LaunchedEffect(goTo) { goTo?.let { id -> state.animateScrollToItem(sorted.indexOfFirst { it.cat == id }.coerceAtLeast(0)); goTo = null } }
+    // Also follows a look picked some other way, like a swipe on the viewfinder.
+    LaunchedEffect(picked) {
+        if (state.layoutInfo.visibleItemsInfo.any { sorted.getOrNull(it.index)?.second?.id == picked && it.offset >= 0 && it.offset + it.size <= state.layoutInfo.viewportEndOffset }) return@LaunchedEffect
+        sorted.indexOfFirst { it.second.id == picked }.let { if (it >= 0) state.scrollToItem(maxOf(0, it - 1)) }
+    }
+    LaunchedEffect(goTo) { goTo?.let { id -> state.animateScrollToItem(sorted.indexOfFirst { it.first == id }.coerceAtLeast(0)); goTo = null } }
     Column(modifier) {
         Tabs(shown, goTo ?: first ?: "", { goTo = it })
         Spacer(Modifier.height(4.dp))
         LazyRow(state = state, contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            items(sorted, key = { it.id }) { l -> FilmBox(l, l.id == picked, { onPick(l) }) }
+            items(sorted, key = { "${it.first}/${it.second.id}" }) { (_, l) -> FilmBox(l, l.id == picked, { onPick(l) }, starred = l.id in stars, onStar = { onStar(l) }) }
         }
     }
 }
 
+private const val STARRED = "starred"
+
+/** Something worth telling the user, with at most one thing to do about it. */
+data class Note(val text: String, val key: String? = null, val run: () -> Unit = {})
+
 /** A line at the bottom that says what just happened. */
 @Composable
-fun Notice(text: String?, modifier: Modifier = Modifier) {
-    if (text == null) return
+fun Notice(note: Note?, modifier: Modifier = Modifier) {
+    if (note == null) return
     val b = LocalBody.current
-    Box(modifier.padding(20.dp).clip(KeyShape).background(b.ink).padding(horizontal = 16.dp, vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
-        Text(text, color = b.shell)
+    Row(modifier.padding(20.dp).clip(KeyShape).background(b.ink).padding(start = 16.dp, end = if (note.key == null) 16.dp else 4.dp).heightIn(min = 48.dp).semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
+        Text(note.text, Modifier.weight(1f, false).padding(vertical = 12.dp), color = b.shell)
+        if (note.key != null) Box(Modifier.padding(start = 6.dp).height(48.dp).clip(KeyShape).clickable(role = Role.Button, onClick = note.run).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) { Text(note.key, color = b.shell, fontWeight = FontWeight.Bold) }
     }
 }
 
 @Composable fun Gap(h: Dp) = Spacer(Modifier.height(h))
 fun stops(v: Float) = String.format(Locale.getDefault(), "%+.1f", v).let { if (it.drop(1).all { c -> c == '0' || !c.isDigit() }) it.drop(1) else it }
 fun tenths(v: Float): String = String.format(Locale.getDefault(), "%.1f", v)
+
+/** A line of text with an on and off beside it. */
+@Composable
+fun Switch(label: String, note: String?, on: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    val b = LocalBody.current
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(KeyShape).toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = onChange).alpha(if (enabled) 1f else 0.45f).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 16.dp)) { Text(label, style = Text16, fontWeight = FontWeight.SemiBold); if (note != null) Text(note, color = b.soft) }
+        val x by androidx.compose.animation.core.animateFloatAsState(if (on) 1f else 0f, label = "switch")
+        Canvas(Modifier.size(width = 50.dp, height = 28.dp)) {
+            drawRoundRect(if (on) b.ink else b.groove, cornerRadius = CornerRadius(size.height / 2))
+            val r = size.height / 2 - 4.dp.toPx(); drawCircle(if (on) b.bloom else b.shell, r, Offset(size.height / 2 + (size.width - size.height) * x, size.height / 2))
+        }
+    }
+}

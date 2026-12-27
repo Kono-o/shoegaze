@@ -28,7 +28,7 @@ import app.shoegaze.engine.*
 import kotlin.math.roundToInt
 
 /** The open photo, its edits so far, and the way back through them. */
-class Edit(val data: EngineData, start: Recipe, val sourceAspect: Float, private val auto: Map<String, Float> = emptyMap()) {
+class Edit(val data: EngineData, start: Recipe, val sourceAspect: Float, private val auto: Map<String, Float> = emptyMap(), private val patch: Patch? = null) {
     var recipe by mutableStateOf(start); private set
     private var past by mutableStateOf(listOf(start))
     private var at by mutableIntStateOf(0)
@@ -49,6 +49,18 @@ class Edit(val data: EngineData, start: Recipe, val sourceAspect: Float, private
     /** Corrects the photo itself. The offsets land on top of whatever the look already does. */
     fun autoCorrect() = step(auto.entries.fold(recipe) { r, (id, by) -> data.byId.getValue(id).let { p -> r.with(p, listOf((rest(p) + by).coerceIn(p.min, p.max))) } })
     fun put(id: String, v: List<Float>) = set(recipe.with(data.byId.getValue(id), v))
+    /** Fixed blemishes, on the level picture. */
+    var heals: List<Heal>
+        get() = list("heal").chunked(Geometry.HEAL).take(list("heal_n")[0].roundToInt()).map { Heal(it[0], it[1], it[2], it[3], it[4]) }
+        set(l) { val all = l.take(Geometry.HEALS).flatMap { it.flat() }; set(recipe.copy(photo = recipe.photo + mapOf("heal" to all + List(Geometry.HEAL * Geometry.HEALS - all.size) { 0f }, "heal_n" to listOf(l.size.coerceAtMost(Geometry.HEALS).toFloat())))) }
+    /** Fixes the place under a tap in the cropped view, borrowing from the best patch nearby. */
+    fun heal(x: Float, y: Float, r: Float): Boolean {
+        val now = heals; if (now.size >= Geometry.HEALS) return false
+        val (px, py) = frame.toPicture(x, y)
+        val (fx, fy) = patch?.source(px, py, r, pictureAspect) { a, b -> Geometry.taken(recipe, a, b) } ?: ((if (px < 0.8f) px + r * 2.4f else px - r * 2.4f) to py)
+        heals = now + Heal(px, py, fx, fy, r); keep(); return true
+    }
+    val frame get() = Frame(list("crop"), list("straighten")[0], pictureAspect)
     /** Width over height of the whole picture as it stands on screen, before cropping. */
     val pictureAspect get() = if (list("rot90")[0].roundToInt() % 2 == 1) 1 / sourceAspect else sourceAspect
 }
@@ -56,25 +68,27 @@ class Edit(val data: EngineData, start: Recipe, val sourceAspect: Float, private
 class EditActions(
     val back: () -> Unit = {}, val save: () -> Unit = {}, val share: () -> Unit = {}, val saveLook: (String) -> Unit = {}, val shareLook: () -> Unit = {},
     val pasteLook: () -> Unit = {}, val deleteLook: (Look) -> Unit = {}, val showing: (Values) -> Unit = {},
-    val addLut: () -> Unit = {}, val deleteLut: (String) -> Unit = {},
+    val addLut: () -> Unit = {}, val deleteLut: (String) -> Unit = {}, val star: (Look) -> Unit = {},
 )
 
-private enum class Tool { Looks, Panel, Curve, Mix, Grade, Crop, Areas, Focus, Luts }
+private enum class Tool { Looks, Panel, Curve, Mix, Grade, Crop, Areas, Focus, Luts, Heal }
 
 @Composable
-fun EditScreen(edit: Edit, looks: List<Look>, saving: Boolean, a: EditActions, picture: @Composable (Modifier) -> Unit, firstTab: String = "looks", luts: List<LutInfo> = emptyList()) {
+fun EditScreen(edit: Edit, looks: List<Look>, saving: Boolean, a: EditActions, picture: @Composable (Modifier) -> Unit, firstTab: String = "looks", luts: List<LutInfo> = emptyList(), stars: Set<String> = emptySet()) {
     val b = LocalBody.current; val data = edit.data; val r = edit.recipe
     var tab by remember { mutableStateOf(firstTab) }
     var comparing by remember { mutableStateOf(false) }
     var area by remember { mutableIntStateOf(0) }
     var lock by remember { mutableStateOf<Float?>(null) }
-    val tool = when (tab) { "looks" -> Tool.Looks; "curve" -> Tool.Curve; "mix" -> Tool.Mix; "grade" -> Tool.Grade; "crop" -> Tool.Crop; "areas" -> Tool.Areas; "focus" -> Tool.Focus; "luts" -> Tool.Luts; else -> Tool.Panel }
+    var spot by remember { mutableIntStateOf(-1) }; var spotSize by remember { mutableFloatStateOf(0.025f) }
+    var brush by remember { mutableFloatStateOf(0.08f) }; var rub by remember { mutableStateOf(false) }
+    val tool = when (tab) { "looks" -> Tool.Looks; "curve" -> Tool.Curve; "mix" -> Tool.Mix; "grade" -> Tool.Grade; "crop" -> Tool.Crop; "areas" -> Tool.Areas; "focus" -> Tool.Focus; "luts" -> Tool.Luts; "heal" -> Tool.Heal; else -> Tool.Panel }
 
     // What the engine should be drawing right now. Cropping shows the whole picture; handles need the frame out of the way.
     LaunchedEffect(r, comparing, tool) {
-        var v = data.resolve(if (comparing) Recipe(photo = r.photo.filterKeys { it != "mask" }) else r)
+        var v = data.resolve(if (comparing) Recipe(photo = r.photo.filterKeys { it !in RETOUCH }) else r)
         if (tool == Tool.Crop) v = v.with("crop", 0f, 0f, 1f, 1f).with("frame", 0f)
-        if (tool == Tool.Areas || tool == Tool.Focus) v = v.with("frame", 0f)
+        if (tool == Tool.Areas || tool == Tool.Focus || tool == Tool.Heal) v = v.with("frame", 0f)
         a.showing(v)
     }
 
@@ -93,7 +107,7 @@ fun EditScreen(edit: Edit, looks: List<Look>, saving: Boolean, a: EditActions, p
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
             val crop = edit.list("crop")
             val shown = if (tool == Tool.Crop) edit.pictureAspect else edit.pictureAspect * crop[2] / crop[3]
-            val whole = if (tool == Tool.Crop || tool == Tool.Areas || tool == Tool.Focus || comparing) shown else framed(data, r, shown)
+            val whole = if (tool == Tool.Crop || tool == Tool.Areas || tool == Tool.Focus || tool == Tool.Heal || comparing) shown else framed(data, r, shown)
             val fit = if (maxWidth / maxHeight > whole) Modifier.height(maxHeight).width(maxHeight * whole) else Modifier.width(maxWidth).height(maxWidth / whole)
             picture(Modifier.fillMaxSize())
             if (tool == Tool.Crop) CropOverlay(crop, lock?.let { it / edit.pictureAspect }, { edit.put("crop", it) }, edit::keep, fit)
@@ -101,20 +115,24 @@ fun EditScreen(edit: Edit, looks: List<Look>, saving: Boolean, a: EditActions, p
                 FocusOverlay(edit.list("blur_x")[0], edit.list("blur_y")[0], { x, y -> edit.put("blur_x", listOf(x)); edit.put("blur_y", listOf(y)) }, edit::keep, fit)
             if (tool == Tool.Areas) {
                 val m = edit.list("mask").subList(area * Geometry.STRIDE, (area + 1) * Geometry.STRIDE)
-                if (m[0] > 0.5f) MaskOverlay(m, { edit.put("mask", splice(edit.list("mask"), area, it)) }, edit::keep, fit)
+                if (m[0] > 2.5f) BrushOverlay(r.strokes, area, crop, brush, rub, (7..13).all { m[it] == 0f }, { edit.set(edit.recipe.copy(strokes = it)) }, edit::keep, fit)
+                else if (m[0] > 0.5f) MaskOverlay(Geometry.toView(m, crop), { edit.put("mask", splice(edit.list("mask"), area, Geometry.fromView(it, edit.list("crop")))) }, edit::keep, fit)
             }
+            if (tool == Tool.Heal) HealOverlay(edit.heals, spot, edit.frame, { x, y -> if (edit.heal(x, y, spotSize)) spot = edit.heals.lastIndex }, { spot = it; spotSize = edit.heals[it].r },
+                { i, h -> edit.heals = edit.heals.mapIndexed { k, o -> if (k == i) h else o } }, edit::keep, fit)
         }
         val touched = remember(r) { touched(data, r) }
         Tabs(listOf("looks" to "Looks", "light" to "Light", "colour" to "Colour", "curve" to "Curve", "mix" to "Colour mix", "grade" to "Grading", "luts" to "LUTs", "detail" to "Detail",
-            "areas" to "Areas", "focus" to "Focus", "film" to "Film", "glow" to "Glow", "digicam" to "Digicam", "lens" to "Lens", "filters" to "Filters", "effects" to "Effects", "crop" to "Crop"), tab, { tab = it }, marked = touched)
+            "heal" to "Heal", "areas" to "Areas", "focus" to "Focus", "film" to "Film", "darkroom" to "Darkroom", "glow" to "Glow", "digicam" to "Digicam", "lens" to "Lens", "filters" to "Filters", "effects" to "Effects", "crop" to "Crop"), tab, { tab = it }, marked = touched)
         Box(Modifier.fillMaxWidth().height(276.dp)) {
             when (tool) {
-                Tool.Looks -> LooksPanel(edit, looks, a)
+                Tool.Looks -> LooksPanel(edit, looks, a, stars)
+                Tool.Heal -> Scroll { HealPanel(edit, spot, spotSize, { s -> spotSize = s; if (spot in edit.heals.indices) edit.heals = edit.heals.mapIndexed { k, o -> if (k == spot) o.copy(r = s) else o } }) { spot = it } }
                 Tool.Curve -> Scroll { CurvePanel(r.curves ?: data.lookOf(r).curves ?: FLAT_CURVES, { edit.set(edit.recipe.copy(curves = it)) }, edit::keep) }
                 Tool.Mix -> Scroll { MixPanel(edit.list("hsl"), { edit.put("hsl", it) }, listOf("mix_r", "mix_g", "mix_b").map(edit::list), { i, v -> edit.put(listOf("mix_r", "mix_g", "mix_b")[i], v) }, edit::keep) }
                 Tool.Grade -> Scroll { GradePanel(edit.list("grade"), { edit.put("grade", it) }, edit::keep) }
                 Tool.Crop -> Scroll { CropPanel(edit, lock) { lock = it } }
-                Tool.Areas -> Scroll { AreasPanel(edit, area) { area = it } }
+                Tool.Areas -> Scroll { AreasPanel(edit, area, brush, rub, { brush = it }, { rub = it }) { area = it; rub = false } }
                 Tool.Luts -> Scroll { LutPanel(edit, luts, a) }
                 Tool.Focus -> Scroll { SliderPanel(edit, "focus") }
                 Tool.Panel -> key(tab) { Scroll { SliderPanel(edit, tab) } }
@@ -122,6 +140,8 @@ fun EditScreen(edit: Edit, looks: List<Look>, saving: Boolean, a: EditActions, p
         }
     }
 }
+
+private val RETOUCH = setOf("mask", "heal", "heal_n", "double")
 
 private fun framed(data: EngineData, r: Recipe, aspect: Float): Float {
     val (l, t, rt, bt) = data.frames[data.resolve(r).f("frame").roundToInt()]
@@ -134,17 +154,18 @@ private fun touched(data: EngineData, r: Recipe): Set<String> = buildSet {
     if (r.curves != null) add("curve")
     if (r.lut != null) add("luts")
     if (r.photo["mask"]?.any { it != 0f } == true) add("areas")
+    if ((r.photo["heal_n"]?.get(0) ?: 0f) > 0f) add("heal")
     if (listOf("crop" to Geometry.FULL, "straighten" to listOf(0f), "rot90" to listOf(0f), "flip" to listOf(0f)).any { (k, d) -> r.photo[k] != null && r.photo[k] != d }) add("crop")
 }
 
 @Composable private fun Scroll(content: @Composable ColumnScope.() -> Unit) = Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp), content = content)
 
 @Composable
-private fun LooksPanel(edit: Edit, looks: List<Look>, a: EditActions) {
+private fun LooksPanel(edit: Edit, looks: List<Look>, a: EditActions, stars: Set<String>) {
     val data = edit.data; val r = edit.recipe; val look = data.lookOf(r); val b = LocalBody.current
     var naming by remember { mutableStateOf(false) }; var dropping by remember { mutableStateOf(false) }
     Scroll {
-        LookShelf(data.categories + ("mine" to "My looks"), looks, r.look, { edit.step(edit.recipe.load(it)) })
+        LookShelf(data.categories + ("mine" to "My looks"), looks, r.look, { edit.step(edit.recipe.load(it)) }, stars = stars, onStar = a.star)
         Column(Modifier.padding(horizontal = 20.dp)) {
             Gap(12.dp)
             Text(look.name, style = Badge.copy(fontSize = 20.sp)); Text(look.blurb, color = b.soft)
@@ -154,7 +175,7 @@ private fun LooksPanel(edit: Edit, looks: List<Look>, a: EditActions) {
                 show = { n -> val p = (n * 100).roundToInt(); if (p == 0) "Off" else if (p > 0) "${v.hi} $p" else "${v.lo} ${-p}" })
             Gap(10.dp)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextKey("Save as my look", { naming = true }); TextKey("Share look", a.shareLook); TextKey("Paste look", a.pasteLook)
+                TextKey(if (look.id in stars) "Remove star" else "Star", { a.star(look) }); TextKey("Save as my look", { naming = true }); TextKey("Share look", a.shareLook); TextKey("Paste look", a.pasteLook)
                 if (look.mine && looks.any { it.id == look.id }) TextKey("Delete look", { dropping = true })
             }
             Gap(16.dp)
@@ -179,6 +200,14 @@ private fun SliderPanel(edit: Edit, group: String) {
         if (group == "film" && mode < 0.5f) { Text("Load a film look to get the film controls. Grain works on anything.", color = b.soft); Gap(8.dp) }
         if (group == "light") { TextKey("Auto correct", edit::autoCorrect); Gap(4.dp) }
         if (group == "focus" && edit.list("blur")[0] > 0.02f && edit.list("blur_shape")[0] < 1.5f) { Text("Drag the photo to move the sharp area.", color = b.soft); Gap(4.dp) }
+        if (group == "film" && mode > 0.5f) {
+            Text("Film size"); Gap(4.dp)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) { data.gauges.forEach { g ->
+                Pick(g.label, g.set.all { (id, x) -> kotlin.math.abs(edit.list(id)[0] - x) < 1e-3f }) { edit.step(g.set.entries.fold(edit.recipe) { r, (id, x) -> r.with(data.byId.getValue(id), listOf(x)) }) }
+            } }
+            Gap(6.dp)
+        }
+        if (group == "effects" && edit.recipe.photo["double"] != null) Dial("Second exposure", edit.list("double")[0], 0f, 1f, 1f, { edit.put("double", listOf(it)) }, onDone = edit::keep)
         for (p in data.params) {
             if ((p.id == "blur_x" || p.id == "blur_y") || p.group != group || (p.filmOnly && mode < 0.5f) || (p.digicamOnly && !digi)) continue
             key(p.id) {
@@ -270,27 +299,33 @@ private fun CropPanel(edit: Edit, lock: Float?, onLock: (Float?) -> Unit) {
 private val AREA_SLIDERS = listOf("Exposure" to 7, "Warmth" to 8, "Contrast" to 9, "Saturation" to 10, "Highlights" to 11, "Shadows" to 12, "Clarity" to 13)
 
 @Composable
-private fun AreasPanel(edit: Edit, area: Int, onArea: (Int) -> Unit) {
-    val all = edit.list("mask"); val b = LocalBody.current; val s = Geometry.STRIDE
+private fun AreasPanel(edit: Edit, area: Int, brush: Float, rub: Boolean, onBrush: (Float) -> Unit, onRub: (Boolean) -> Unit, onArea: (Int) -> Unit) {
+    val crop = edit.list("crop"); val all = edit.list("mask"); val b = LocalBody.current; val s = Geometry.STRIDE
     val used = (0 until Geometry.MASKS).filter { all[it * s] > 0.5f }; val free = (0 until Geometry.MASKS).firstOrNull { it !in used }
     fun put(i: Int, m: List<Float>, keep: Boolean = true) { edit.put("mask", splice(edit.list("mask"), i, m)); if (keep) edit.keep() }
     Column(Modifier.padding(horizontal = 20.dp)) {
-        if (used.isEmpty()) { Text("Edit just part of the photo. A gradient suits skies; a spot suits faces.", color = b.soft, style = Text16); Gap(12.dp) }
+        if (used.isEmpty()) { Text("Edit just part of the photo. A gradient suits skies, a spot suits faces, and the brush goes anywhere.", color = b.soft, style = Text16); Gap(12.dp) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            used.forEach { i -> Pick("${if (all[i * s] < 1.5f) "Gradient" else "Spot"} ${i + 1}", i == area) { onArea(i) } }
+            used.forEach { i -> Pick("${when (all[i * s].roundToInt()) { 1 -> "Gradient"; 2 -> "Spot"; else -> "Brush" }} ${i + 1}", i == area) { onArea(i) } }
             if (free != null) {
-                TextKey("Add gradient", { put(free, listOf(1f, 0.5f, 0.15f, 0.5f, 0.55f, 0.5f, 0f) + List(7) { 0f }); onArea(free) })
-                TextKey("Add spot", { put(free, listOf(2f, 0.5f, 0.45f, 0.25f, 0.22f, 0.6f, 0f) + List(7) { 0f }); onArea(free) })
+                TextKey("Add gradient", { put(free, Geometry.fromView(listOf(1f, 0.5f, 0.15f, 0.5f, 0.55f, 0.5f, 0f) + List(7) { 0f }, crop)); onArea(free) })
+                TextKey("Add spot", { put(free, Geometry.fromView(listOf(2f, 0.5f, 0.45f, 0.25f, 0.22f, 0.6f, 0f) + List(7) { 0f }, crop)); onArea(free) })
+                TextKey("Add brush", { put(free, listOf(3f) + List(13) { 0f }); onArea(free) })
             }
         }
         if (area in used) {
             val m = all.subList(area * s, area * s + s)
             fun with(k: Int, v: Float) = m.toMutableList().apply { this[k] = v }
             Gap(6.dp)
+            if (m[0] > 2.5f) {
+                Row(verticalAlignment = Alignment.CenterVertically) { Pick("Paint", !rub) { onRub(false) }; Pick("Erase", rub) { onRub(true) } }
+                Dial("Brush size", brush, 0.01f, 0.3f, 0.08f, onBrush)
+                if (edit.recipe.strokes.none { it.area == area }) { Text("Paint over the photo, then change just that part below.", color = b.soft); Gap(4.dp) }
+            }
             AREA_SLIDERS.forEach { (n, k) -> val top = if (k == 7) 3f else 1f; Dial(n, m[k], -top, top, 0f, { put(area, with(k, it), false) }, onDone = edit::keep, show = { if (k == 7) stops(it) else percent(it, -top, top) }) }
-            if (m[0] > 1.5f) Dial("Soft edge", m[5], 0.02f, 1f, 0.6f, { put(area, with(5, it), false) }, onDone = edit::keep)
+            if (m[0] > 1.5f && m[0] < 2.5f) Dial("Soft edge", m[5], 0.02f, 1f, 0.6f, { put(area, with(5, it), false) }, onDone = edit::keep)
             Gap(8.dp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { TextKey(if (m[6] > 0.5f) "Edit inside" else "Edit outside", { put(area, with(6, 1f - m[6])) }); TextKey("Remove area", { put(area, List(s) { 0f }); onArea(used.firstOrNull { it != area } ?: 0) }) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { TextKey(if (m[6] > 0.5f) "Edit inside" else "Edit outside", { put(area, with(6, 1f - m[6])) }); TextKey("Remove area", { edit.set(edit.recipe.copy(strokes = edit.recipe.strokes.filter { it.area != area })); put(area, List(s) { 0f }); onArea(used.firstOrNull { it != area } ?: 0) }) }
         }
         Gap(12.dp)
     }

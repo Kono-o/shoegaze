@@ -11,7 +11,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -21,6 +23,8 @@ import java.util.Locale
 data class Shot(val id: String, val dir: File, val recipe: Recipe, val takenAt: Long, val thumbStamp: Long) {
     val original get() = File(dir, "original.jpg")
     val thumb get() = File(dir, "thumb.webp")
+    /** The other half of a double exposure, when there is one. */
+    val second get() = File(dir, "second.jpg")
 }
 
 class Roll(private val root: File) {
@@ -60,17 +64,22 @@ class Roll(private val root: File) {
     private fun write(s: Shot) = writeSafely(File(s.dir, "recipe.json"), s.recipe.toJson().toString())
 }
 
-/** Looks the user made or was sent. */
+/** Looks the user made or was sent, and the ones they starred. */
 class LookBook(private val file: File) {
+    private val _stars = MutableStateFlow<Set<String>>(emptySet())
+    val stars: StateFlow<Set<String>> = _stars
     private val _mine = MutableStateFlow<List<Look>>(emptyList())
     val mine: StateFlow<List<Look>> = _mine
 
     fun open() {
-        _mine.value = runCatching { (parse(file.readText())["looks"] as JsonArray).map { lookFromJson(it.jsonObject) } }.getOrDefault(emptyList())
+        val o = runCatching { parse(file.readText()) }.getOrNull() ?: return
+        _mine.value = runCatching { (o["looks"] as JsonArray).map { lookFromJson(it.jsonObject) } }.getOrDefault(emptyList())
+        _stars.value = runCatching { (o["stars"] as JsonArray).map { it.jsonPrimitive.content }.toSet() }.getOrDefault(emptySet())
     }
     fun add(l: Look) { _mine.update { listOf(l) + it }; save() }
-    fun remove(id: String) { _mine.update { l -> l.filter { it.id != id } }; save() }
-    private fun save() = writeSafely(file, JsonObject(mapOf("looks" to JsonArray(_mine.value.map { it.toJson() }))).toString())
+    fun remove(id: String) { _mine.update { l -> l.filter { it.id != id } }; _stars.update { it - id }; save() }
+    fun star(id: String) { _stars.update { if (id in it) it - id else it + id }; save() }
+    private fun save() = writeSafely(file, JsonObject(mapOf("looks" to JsonArray(_mine.value.map { it.toJson() }), "stars" to JsonArray(_stars.value.map(::JsonPrimitive)))).toString())
 }
 
 /** Write beside, then swap in, so a crash halfway can't leave half a file. */

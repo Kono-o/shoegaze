@@ -68,5 +68,5 @@ $('copy').onclick = async () => {
   $('copy').textContent = 'Copied'; setTimeout(() => { $('copy').textContent = 'Copy look'; }, 1200);
 };
 $('save').onclick = () => { engine.render(resolve(data, recipe), 4096); $('view').toBlob(b => { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = `shoegaze-${recipe.look}.jpg`; a.click(); draw(); }, 'image/jpeg', 0.95); };
-mark(); controls(); await open('sample.jpg');
+mark(); controls(); await open('sample/sample.jpg');
 </script></body></html>

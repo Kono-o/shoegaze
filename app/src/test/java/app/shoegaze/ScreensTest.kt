@@ -3,13 +3,14 @@ package app.shoegaze
 import android.graphics.BitmapFactory
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.Image
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import app.shoegaze.data.Shot
+import app.shoegaze.camera.Abilities
+import app.shoegaze.data.*
 import app.shoegaze.engine.Recipe
 import app.shoegaze.ui.*
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -40,19 +41,70 @@ class ScreensTest {
     @Composable private fun Live(m: Modifier, scale: ContentScale = ContentScale.Crop) = Image(pic("live").asImageBitmap(), null, m, contentScale = scale)
     private val cam = CameraState(last = shots[1])
 
+    private val can = Abilities(listOf(0.6f, 1f, 2f, 5f), 50..3200, 100_000L..1_000_000_000L, true, listOf(1, 5, 6, 2, 3), night = true, raw = true, light = true)
+    private fun live(name: String, start: CameraState = cam.copy(can = can), dark: Boolean = false, meters: Meters = Meters(), a: (set: (CameraState) -> Unit) -> CameraActions = { CameraActions(set = it) }): () -> CameraState {
+        var s by mutableStateOf(start)
+        show(name, dark) { CameraScreen(testData, testData.looks, s, a { s = it }, meters, setOf("golden-hour", "party-2003")) { Live(it) } }
+        return { s }
+    }
     @Test fun camera() {
-        var recipe = Recipe("shoegaze"); var took = 0
-        show("camera") { CameraScreen(testData, testData.looks, cam.copy(recipe = recipe), CameraActions(recipe = { recipe = it }, shoot = { took++ })) { Live(it) } }
+        var took = 0; val s = live("camera") { set -> CameraActions(set = set, shoot = { took++ }) }
         ui.onNodeWithText("Dreamy").assertIsSelected()
         ui.onNodeWithContentDescription("Take photo").performClick(); assertEquals(1, took)
         ui.onNodeWithContentDescription("Adjust look").performClick(); ui.onNodeWithContentDescription("Dreamy").assertIsDisplayed()
         ui.onNodeWithContentDescription("Dreamy").performTouchInput { swipeRight(left + 10, right - 10) }
-        assertTrue("dragging Dreamy right should raise it", recipe.vibes.getValue("dream") > 0.3f)
+        assertTrue("dragging Dreamy right should raise it", s().recipe.vibes.getValue("dream") > 0.3f)
         snap("camera-adjust")
     }
-    @Test fun cameraDark() = show("camera-dark", true) { CameraScreen(testData, testData.looks, cam.copy(recipe = Recipe("party-2003"), grid = true, shape = Shape.Square), CameraActions()) { Live(it) } }
-    @Test fun cameraNoPermission() = show("camera-permission") { CameraScreen(testData, testData.looks, cam.copy(permitted = false), CameraActions()) { Live(it) } }
-    @Test @Config(qualifiers = "w320dp-h568dp-320dpi") fun cameraSmall() = show("camera-small") { CameraScreen(testData, testData.looks, cam, CameraActions()) { Live(it) } }
+    @Test fun cameraGestures() {
+        val aimed = mutableListOf<Boolean>(); val bursts = mutableListOf<Boolean>(); var zoom = 1f
+        val s = live("camera-gestures") { set -> CameraActions(set = set, focus = { _, _, hold -> aimed += hold }, burst = { bursts += it }, zoom = { zoom = it }) }
+        val finder = ui.onNodeWithContentDescription("Viewfinder"); val was = s().recipe.look
+        finder.performTouchInput { swipeLeft() }; assertNotEquals("a swipe changes the film", was, s().recipe.look); finder.performTouchInput { swipeRight() }; assertEquals(was, s().recipe.look)
+        finder.performTouchInput { swipe(center, topCenter + androidx.compose.ui.geometry.Offset(0f, 40f)) }; assertTrue("up is brighter", s().brightness > 0.5f)
+        finder.performTouchInput { click(center) }; ui.mainClock.advanceTimeBy(400); finder.performTouchInput { longClick(center) }; assertEquals(listOf(false, true), aimed)
+        finder.performTouchInput { pinch(center - androidx.compose.ui.geometry.Offset(40f, 0f), center - androidx.compose.ui.geometry.Offset(160f, 0f), center + androidx.compose.ui.geometry.Offset(40f, 0f), center + androidx.compose.ui.geometry.Offset(160f, 0f)) }; assertTrue(zoom > 1.5f)
+        ui.onNodeWithContentDescription("Take photo").performTouchInput { longClick(durationMillis = 900) }; assertEquals(listOf(true, false), bursts)
+    }
+    @Test fun cameraPro() {
+        val s = live("camera-pro-auto"); ui.onNodeWithContentDescription("Manual controls").performClick()
+        ui.onNodeWithContentDescription("ISO").performTouchInput { swipeRight(centerX, right - 10) }; assertTrue(s().pro.iso!! > 200)
+        ui.onNodeWithText("Shutter").performClick(); ui.onNodeWithContentDescription("Shutter").performTouchInput { swipeLeft(centerX, left + 60) }; assertTrue(s().pro.shutter!! < 10_000_000L)
+        snap("camera-pro"); ui.onNode(hasTextExactly("Auto") and hasClickAction()).performClick(); assertNull(s().pro.shutter)
+        ui.onNodeWithText("White").performClick(); ui.onNodeWithText("Cloudy").performClick(); assertEquals(6, s().pro.white)
+    }
+    @Test fun cameraTools() {
+        val m = Meters().apply { tilt = 6f; tones = FloatArray(48) { kotlin.math.sin(it / 9f).coerceAtLeast(0f) }; tones!![47] = 0.9f }
+        val s = live("camera-tools-off", meters = m); ui.onNodeWithContentDescription("Camera tools").performClick()
+        for (t in listOf("Grid", "Level", "Histogram", "Double exposure", "RAW")) ui.onNodeWithText(t).performClick()
+        assertEquals(Grid.Thirds, s().settings.grid); assertTrue(s().settings.level && s().settings.tones && s().settings.raw); assertEquals(Twice.First, s().twice); snap("camera-tools")
+    }
+    @Test fun cameraVideo() {
+        val s = live("camera-video-ready"); ui.onNodeWithText("Video").performClick(); assertTrue(s().video); ui.onNodeWithContentDescription("Start recording").assertIsDisplayed()
+    }
+    @Test fun cameraRecording() { live("camera-recording", cam.copy(can = can, video = true, recording = true, recipe = Recipe("party-2003")), meters = Meters().apply { seconds = 72 }); ui.onNodeWithText("1:12").assertIsDisplayed(); ui.onNodeWithContentDescription("Stop recording").assertIsDisplayed() }
+    @Test fun cameraCode() { var used = ""; live("camera-code", cam.copy(can = can, found = Found("Open example.com", "https://example.com"))) { CameraActions(set = it, code = { f -> used = f.text }) }; ui.onNodeWithText("Open example.com").performClick(); assertEquals("https://example.com", used) }
+    @Test fun cameraDark() { live("camera-dark", cam.copy(can = can, recipe = Recipe("party-2003"), settings = Settings(grid = Grid.Thirds), shape = Shape.Square), true) }
+    @Test fun cameraNoPermission() { live("camera-permission", cam.copy(permitted = false)) }
+    @Test @Config(qualifiers = "w320dp-h568dp-320dpi") fun cameraSmall() { live("camera-small"); ui.onNodeWithContentDescription("Take photo").assertIsDisplayed(); ui.onNodeWithContentDescription("Camera tools").performClick(); snap("camera-small-tools") }
+    @Test fun settings() {
+        var s by mutableStateOf(Settings()); show("settings") { SettingsScreen(s, "0.0.1", false, SettingsActions(set = { s = it })) }
+        ui.onNodeWithText("Shutter sound").performClick(); assertFalse(s.sound); ui.onNodeWithText("Look for updates when Shoegaze opens").performScrollTo().performClick(); assertFalse(s.updates); snap("settings-end")
+    }
+    @Test fun post() {
+        var got: PostSpec? = null; show("post") { PostScreen(Post(pic("live")), false, PostActions(save = { got = it }, instagram = {})) }
+        ui.onNodeWithText("Save").performClick(); assertEquals(PostShape.Whole, got!!.shape)
+        ui.onNodeWithText("4:5").performClick(); ui.onNodeWithContentDescription("Cream").performClick(); snap("post-cream"); ui.onNodeWithContentDescription("Blurred photo").performClick(); snap("post-blur")
+        ui.onNodeWithText("3").performScrollTo().performClick(); ui.onNodeWithContentDescription("Fill the frame").performScrollTo().performClick(); snap("post-slides"); ui.onNodeWithText("Instagram").assertIsDisplayed(); ui.onNodeWithText("Save").performClick(); assertEquals(3, got!!.slides)
+    }
+    private val release = Release("0.0.2", "## What's new\n\n- Twelve new looks\n- **Faster** exports", "", 5_400_000, "")
+    @Test fun updateOffer() {
+        var went = false; show("update") { UpdatePrompt(UpdateStep.Offer(release), UpdateActions(go = { went = true })) }
+        ui.onNodeWithText("Faster exports", substring = true).assertExists(); ui.onNodeWithText("Update").performClick(); assertTrue(went)
+        ui.onNode(isDialog()).captureRoboImage("build/screens/update.png")
+    }
+    @Test fun updateFetching() { show("update-fetching") { UpdatePrompt(UpdateStep.Fetching(release, 0.42f), UpdateActions()) }; ui.onNodeWithText("42%").assertExists() }
+    @Test fun lookCard() { val l = testData.look("golden-hour")!!; show("look-card") { LookCard(l, app.shoegaze.engine.LookCode.encode(l), {}) {} }; ui.onNode(isDialog()).captureRoboImage("build/screens/look-card.png") }
     @Test fun roll() {
         var opened = ""; show("roll") { RollScreen(testData, shots, setOf("3"), true, RollActions(open = { opened = it.id })) }
         ui.onAllNodesWithContentDescription("Photo on", substring = true)[0].performClick(); assertEquals("1", opened)
@@ -77,6 +129,21 @@ class ScreensTest {
         ui.onNodeWithContentDescription("Tone curve").performTouchInput { down(center); moveBy(androidx.compose.ui.geometry.Offset(0f, -60f)); up() }
         assertEquals(3, e.recipe.curves!![0].size); assertTrue(e.recipe.curves!![0][1].y > .55f); snap("edit-curve")
     }
+    @Test fun editHeal() {
+        val e = editor("heal-empty", "heal"); val pad = ui.onNodeWithContentDescription("Tap a spot to fix it")
+        pad.performTouchInput { click(center) }; assertEquals(1, e.heals.size); assertEquals(.5f, e.heals[0].x, .01f); val from = e.heals[0].fromX
+        pad.performTouchInput { swipe(center, center + androidx.compose.ui.geometry.Offset(0f, 150f)) }; assertTrue("dragging moves the spot", e.heals[0].y > .55f); assertEquals(from, e.heals[0].fromX, .01f)
+        ui.onNodeWithContentDescription("Size").performTouchInput { swipeRight(centerX, centerX + 200) }; assertTrue(e.heals[0].r > .03f); snap("edit-heal")
+        ui.onNodeWithText("Remove spot").performClick(); assertEquals(0, e.heals.size)
+    }
+    @Test fun editBrush() {
+        val e = editor("brush-empty", "areas"); ui.onNodeWithText("Add brush").performClick()
+        ui.onNodeWithContentDescription("Paint the area").performTouchInput { swipe(center, center + androidx.compose.ui.geometry.Offset(200f, 120f)) }
+        assertEquals(1, e.recipe.strokes.size); assertTrue(e.recipe.strokes[0].pts.size >= 4); snap("edit-brush")
+        ui.onNodeWithContentDescription("Undo").performClick(); assertEquals(0, e.recipe.strokes.size)
+    }
+    @Test fun editDarkroom() { editor("darkroom", "darkroom") }
+    @Test fun editFilm() { val e = editor("film", "film"); ui.onNodeWithText("8 mm").performClick(); assertEquals(3.4f, e.list("grain_size")[0]); snap("edit-film") }
     @Test fun editMix() { editor("mix", "mix") }
     @Test fun editGrade() { val e = editor("grade", "grade", dark = true); ui.onNodeWithContentDescription("Shadows colour wheel").performTouchInput { down(center); moveTo(centerRight - androidx.compose.ui.geometry.Offset(30f, 0f)); up() }; assertTrue(e.list("grade")[1] > .5f); snap("edit-grade") }
     @Test fun editDigicam() { editor("digicam", "digicam", Recipe("party-2003")) }

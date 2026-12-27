@@ -1,7 +1,10 @@
 package app.shoegaze.ui
 
 import app.shoegaze.engine.Recipe
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /** Crop, turn and mirror as plain functions on a recipe, so they can be tested without a screen. */
 object Geometry {
@@ -16,24 +19,68 @@ object Geometry {
     fun turn(r: Recipe): Recipe {
         val (x, y, w, h) = crop(r)
         val step = if (scalar(r, "flip") > 0.5f) 3 else 1
-        return r.copy(photo = r.photo + mapOf(
+        return r.copy(strokes = strokes(r) { px, py -> 1 - py to px }, photo = r.photo + mapOf(
             "rot90" to listOf(((scalar(r, "rot90").roundToInt() + step) % 4).toFloat()),
-            "crop" to listOf(1f - y - h, x, h, w)) + masks(r) { m ->
+            "crop" to listOf(1f - y - h, x, h, w)) + heals(r) { px, py -> 1 - py to px } + masks(r) { m ->
             val ax = m[1]; val ay = m[2]; val bx = m[3]; val by = m[4]
             m[1] = 1 - ay; m[2] = ax
+            if (m[0].roundToInt() == 3) return@masks
             if (m[0].roundToInt() == 1) { m[3] = 1 - by; m[4] = bx } else { m[3] = by; m[4] = bx }
         })
     }
 
     fun mirror(r: Recipe): Recipe {
         val (x, y, w, h) = crop(r)
-        return r.copy(photo = r.photo + mapOf(
+        return r.copy(strokes = strokes(r) { px, py -> 1 - px to py }, photo = r.photo + mapOf(
             "flip" to listOf(if (scalar(r, "flip") > 0.5f) 0f else 1f),
             "straighten" to listOf(-scalar(r, "straighten")),
-            "crop" to listOf(1f - x - w, y, w, h)) + masks(r) { m ->
+            "crop" to listOf(1f - x - w, y, w, h)) + heals(r) { px, py -> 1 - px to py } + masks(r) { m ->
             m[1] = 1 - m[1]; if (m[0].roundToInt() == 1) m[3] = 1 - m[3]
         })
     }
+
+    private fun strokes(r: Recipe, move: (Float, Float) -> Pair<Float, Float>) =
+        r.strokes.map { s -> s.copy(pts = s.pts.chunked(2).flatMap { (x, y) -> move(x, y).toList() }) }
+    private fun heals(r: Recipe, move: (Float, Float) -> Pair<Float, Float>): Map<String, List<Float>> {
+        val all = r.photo["heal"] ?: return emptyMap()
+        return mapOf("heal" to all.chunked(HEAL).flatMap { h -> if (h[4] <= 0f) h else move(h[0], h[1]).toList() + move(h[2], h[3]).toList() + h[4] })
+    }
+
+    const val HEAL = 5
+    const val HEALS = 12
+    /**
+     * Healing spots are stored on the level picture, so straightening later doesn't slide them off the blemish.
+     * This maps a point on screen (0 to 1 over the uncropped view) to there, exactly as develop.glsl does.
+     */
+    fun level(x: Float, y: Float, degrees: Float, aspect: Float): Pair<Float, Float> {
+        val a = Math.toRadians(degrees.toDouble()); val s = sin(a).toFloat(); val k = cos(a).toFloat()
+        val zoom = 1f / (k + abs(s) * maxOf(aspect, 1 / aspect)); val qx = (x - 0.5f) * aspect; val qy = y - 0.5f
+        return (k * qx - s * qy) * zoom / aspect + 0.5f to (s * qx + k * qy) * zoom + 0.5f
+    }
+    /** And back again, for drawing handles. */
+    fun tilt(x: Float, y: Float, degrees: Float, aspect: Float): Pair<Float, Float> {
+        val a = Math.toRadians(degrees.toDouble()); val s = sin(a).toFloat(); val k = cos(a).toFloat()
+        val zoom = k + abs(s) * maxOf(aspect, 1 / aspect); val qx = (x - 0.5f) * aspect; val qy = y - 0.5f
+        return (k * qx + s * qy) * zoom / aspect + 0.5f to (-s * qx + k * qy) * zoom + 0.5f
+    }
+
+    /** How much straightening enlarges the picture so its corners stay filled. */
+    fun zoom(degrees: Float, aspect: Float): Float { val a = Math.toRadians(degrees.toDouble()); return cos(a).toFloat() + abs(sin(a).toFloat()) * maxOf(aspect, 1 / aspect) }
+    /** From the upright view back to the photo as it was taken, exactly as develop.glsl does. */
+    fun taken(r: Recipe, px: Float, y: Float): Pair<Float, Float> {
+        val x = if (scalar(r, "flip") > 0.5f) 1 - px else px
+        return when (scalar(r, "rot90").roundToInt()) { 1 -> y to 1 - x; 2 -> 1 - x to 1 - y; 3 -> 1 - y to x; else -> x to y }
+    }
+
+    /** One mask as the cropped view sees it, and back. Masks are kept on the whole picture so a new crop can't move them. */
+    fun toView(m: List<Float>, c: List<Float>) = m.toMutableList().apply {
+        this[1] = (m[1] - c[0]) / c[2]; this[2] = (m[2] - c[1]) / c[3]
+        if (m[0] < 1.5f) { this[3] = (m[3] - c[0]) / c[2]; this[4] = (m[4] - c[1]) / c[3] } else { this[3] = m[3] / c[2]; this[4] = m[4] / c[3] }
+    }.toList()
+    fun fromView(m: List<Float>, c: List<Float>) = m.toMutableList().apply {
+        this[1] = c[0] + m[1] * c[2]; this[2] = c[1] + m[2] * c[3]
+        if (m[0] < 1.5f) { this[3] = c[0] + m[3] * c[2]; this[4] = c[1] + m[4] * c[3] } else { this[3] = m[3] * c[2]; this[4] = m[4] * c[3] }
+    }.toList()
 
     private fun masks(r: Recipe, change: (FloatArray) -> Unit): Map<String, List<Float>> {
         val all = r.photo["mask"] ?: return emptyMap()

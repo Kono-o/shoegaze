@@ -39,6 +39,15 @@ class GlEngine(private val data: EngineData, private val luts: (String) -> Lut? 
     /** The loaded photo is Display P3. The whole pipeline then works in P3 and only viewing converts. */
     private var wide = false
 
+    private val blackTex: Int
+    private var secondTex = 0
+    private var brushTex = 0
+    private val brush = BrushRaster()
+    private var drawn: Pair<List<Stroke>, Float>? = null
+    private var smallTex = 0
+    private var smallFbo = 0
+    private val smallBuf = ByteBuffer.allocateDirect(64 * 64 * 4)
+
     private var srcTex = 0
     private var srcExternal = false
     private var srcW = 1
@@ -54,6 +63,27 @@ class GlEngine(private val data: EngineData, private val luts: (String) -> Lut? 
         val vao = IntArray(1); glGenVertexArrays(1, vao, 0); glBindVertexArray(vao[0])
         curveTex = texture(256, 1, GL_RGBA16F)
         loadLut(null)
+        blackTex = texture(1, 1, GL_RGBA8)
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, ByteBuffer.allocateDirect(4))
+    }
+
+    /** The first frame of a double exposure, or null for an ordinary photo. */
+    fun setSecond(b: Bitmap?) {
+        if (secondTex != 0) glDeleteTextures(1, intArrayOf(secondTex), 0)
+        secondTex = 0; if (b == null) return
+        val t = IntArray(1); glGenTextures(1, t, 0); secondTex = t[0]
+        glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, secondTex); params(GL_TEXTURE_2D)
+        GLUtils.texImage2D(GL_TEXTURE_2D, 0, b, 0)
+    }
+
+    private fun paint(strokes: List<Stroke>, aspect: Float) {
+        if (drawn == strokes to aspect) return
+        drawn = strokes to aspect
+        if (brushTex != 0) glDeleteTextures(1, intArrayOf(brushTex), 0)
+        brushTex = 0; if (strokes.isEmpty()) return
+        val px = brush.draw(strokes, aspect)
+        brushTex = texture(brush.w, brush.h, GL_RGBA8); glPixelStorei(GL_UNPACK_ALIGNMENT, 4)
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, brush.w, brush.h, GL_RGBA, GL_UNSIGNED_BYTE, px)
     }
 
     private fun loadLut(id: String?) {
@@ -128,6 +158,7 @@ class GlEngine(private val data: EngineData, private val luts: (String) -> Lut? 
             bakedCurves = v.curves
         }
         if (v.lut != lutId) loadLut(v.lut)
+        paint(v.strokes, s.srcAspect)
         val on = data.passes.filter { p -> p.whenOn.all { v.f(it) > 0.001f } && (p.whenAny.isEmpty() || p.whenAny.any { v.f(it) > 0.001f }) }
         val alias = HashMap<String, String>() // a skipped pass hands on its first input
         for (p in data.passes) alias[p.id] = if (p in on) p.id else alias[p.inputs[0]] ?: p.inputs[0]
@@ -156,6 +187,8 @@ class GlEngine(private val data: EngineData, private val luts: (String) -> Lut? 
                     "@src" -> glBindTexture(if (srcExternal) GLES11Ext.GL_TEXTURE_EXTERNAL_OES else GL_TEXTURE_2D, srcTex)
                     "@curve" -> glBindTexture(GL_TEXTURE_2D, curveTex)
                     "@lut" -> glBindTexture(GL_TEXTURE_3D, lutTex)
+                    "@second" -> glBindTexture(GL_TEXTURE_2D, if (secondTex != 0) secondTex else blackTex)
+                    "@brush" -> glBindTexture(GL_TEXTURE_2D, if (brushTex != 0) brushTex else blackTex)
                     else -> glBindTexture(GL_TEXTURE_2D, live.getValue(key).tex)
                 }
             }
@@ -237,6 +270,21 @@ class GlEngine(private val data: EngineData, private val luts: (String) -> Lut? 
         return out
     }
 
+    /** Brightness histogram of a finished picture, 0 to 1 per bin. Reads a tiny copy, so it's cheap enough to run live. */
+    fun tones(t: Target): FloatArray {
+        val n = 64
+        if (smallTex == 0) {
+            smallTex = texture(n, n, GL_RGBA8); val f = IntArray(1); glGenFramebuffers(1, f, 0); smallFbo = f[0]
+            glBindFramebuffer(GL_FRAMEBUFFER, smallFbo); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, smallTex, 0)
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, smallFbo); glViewport(0, 0, n, n); copy(t, flip = false, toSrgb = wide, argb = false)
+        smallBuf.clear(); glPixelStorei(GL_PACK_ALIGNMENT, 4); glReadPixels(0, 0, n, n, GL_RGBA, GL_UNSIGNED_BYTE, smallBuf)
+        val out = FloatArray(BINS)
+        val c = { k: Int -> smallBuf.get(k).toInt() and 255 }
+        for (i in 0 until n * n) { out[((c(i * 4) * 54 + c(i * 4 + 1) * 183 + c(i * 4 + 2) * 19) shr 8) * BINS / 256] += 1f }
+        val top = maxOf(out.max(), 1f); return FloatArray(BINS) { sqrt(out[it] / top) }
+    }
+
     /** Frees the large textures an export leaves behind. */
     fun trim() {
         pool.forEach { glDeleteTextures(1, intArrayOf(it.tex), 0); glDeleteFramebuffers(1, intArrayOf(it.fbo), 0) }
@@ -313,8 +361,9 @@ class GlEngine(private val data: EngineData, private val luts: (String) -> Lut? 
         check(e == GL_NO_ERROR) { if (e == GL_OUT_OF_MEMORY) "Out of graphics memory" else "$what failed (GL $e)" }
     }
 
-    private companion object {
-        const val VERTEX = """#version 300 es
+    companion object {
+        const val BINS = 48
+        private const val VERTEX = """#version 300 es
 out vec2 v_uv;
 void main() {
   vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));

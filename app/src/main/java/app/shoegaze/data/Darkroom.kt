@@ -22,7 +22,7 @@ import java.io.File
 import java.util.Calendar
 
 /** Renders finished photos in the background, one at a time so memory stays bounded. */
-class Darkroom(private val context: Context, val data: EngineData, val roll: Roll, private val luts: LutBox) {
+class Darkroom(private val context: Context, val data: EngineData, val roll: Roll, private val luts: LutBox, private val keepPlace: () -> Boolean = { false }) {
     /** Full size, unless the phone is short of memory. */
     private val full = if (ActivityManager.MemoryInfo().also { context.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }.totalMem < 5_000_000_000) 3072 else 4096
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -46,10 +46,21 @@ class Darkroom(private val context: Context, val data: EngineData, val roll: Rol
         catch (e: OutOfMemoryError) { throw IllegalStateException("The phone ran out of memory. Close other apps and try again.", e) }
     }
 
+    /** The finished picture itself, for laying out a post. */
+    suspend fun picture(shot: Shot, long: Int): Bitmap = withContext(Dispatchers.IO) {
+        try { lock.withLock { load(shot, long); stage.export(data.resolve(shot.recipe), long) } }
+        catch (e: OutOfMemoryError) { throw IllegalStateException("The phone ran out of memory. Close other apps and try again.", e) }
+    }
+
+    private fun load(shot: Shot, long: Int) {
+        stage.setBitmap(Photos.decode(shot.original, long))
+        stage.setSecond(if (shot.second.exists()) Photos.decode(shot.second, minOf(long, 2048)) else null)
+    }
+
     private suspend fun render(shot: Shot, toGallery: Boolean): Uri? = lock.withLock {
         val values = data.resolve(shot.recipe)
         var uri: Uri? = null
-        stage.setBitmap(Photos.decode(shot.original, if (toGallery) full else THUMB_SOURCE))
+        load(shot, if (toGallery) full else THUMB_SOURCE)
         if (toGallery) {
             var out: Bitmap? = null; var size = full; var last: Throwable? = null
             // Big photos can exceed a small GPU. A slightly smaller photo beats none.
@@ -58,7 +69,7 @@ class Darkroom(private val context: Context, val data: EngineData, val roll: Rol
                 catch (e: kotlinx.coroutines.CancellationException) { throw e }
                 catch (e: IllegalStateException) { last = e; size = size * 3 / 4 }
             }
-            uri = Photos.saveToGallery(context, checkNotNull(out) { last?.message ?: "The photo couldn't be rendered" }, shot.takenAt)
+            uri = Photos.saveToGallery(context, checkNotNull(out) { last?.message ?: "The photo couldn't be rendered" }, shot.takenAt, shot.original, keepPlace())
             out.recycle()
         }
         val small = stage.export(values, 480)

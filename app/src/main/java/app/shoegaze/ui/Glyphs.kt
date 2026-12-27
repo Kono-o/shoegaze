@@ -15,6 +15,10 @@ private fun glyph(name: String, vararg strokes: String) = ImageVector.Builder(na
 object Glyphs {
     val Bolt = glyph("bolt", "M13 3 L6 13.5 H11.5 L10.5 21 L18 10 H12.5 Z")
     val BoltOff = glyph("bolt-off", "M13 3 L6 13.5 H11.5 L10.5 21 L18 10 H12.5 Z", "M4 4 L20 20")
+    val Light = glyph("light", "M9 21 H15 M9.5 18 H14.5", "M9.5 18 C9.5 15 6.5 13.5 6.5 9.5 A5.5 5.5 0 0 1 17.5 9.5 C17.5 13.5 14.5 15 14.5 18")
+    val Aperture = glyph("aperture", "M12 21 A9 9 0 1 0 12 3 A9 9 0 1 0 12 21 Z", "M12 3 L16.5 11 M19.8 7.5 L15 15 M19.8 16.5 L10.5 16.2 M12 21 L7.5 13 M4.2 16.5 L9 9 M4.2 7.5 L13.5 7.8")
+    val More = glyph("more", "M5 12 H5.01 M12 12 H12.01 M19 12 H19.01", "M5 5.5 H5.01 M12 5.5 H12.01 M19 5.5 H19.01", "M5 18.5 H5.01 M12 18.5 H12.01 M19 18.5 H19.01")
+    val Star = glyph("star", "M12 3.5 L14.6 9.2 L20.8 9.9 L16.2 14.1 L17.5 20.2 L12 17.1 L6.5 20.2 L7.8 14.1 L3.2 9.9 L9.4 9.2 Z")
     val Timer = glyph("timer", "M12 21 A7.5 7.5 0 1 0 12 6 A7.5 7.5 0 1 0 12 21 Z", "M12 10 V14", "M9.5 3 H14.5")
     val Grid = glyph("grid", "M4 4 H20 V20 H4 Z", "M9.33 4 V20 M14.66 4 V20 M4 9.33 H20 M4 14.66 H20")
     val Flip = glyph("flip", "M4 11 A8 8 0 0 1 18.5 7", "M19 3 V7.5 H14.5", "M20 13 A8 8 0 0 1 5.5 17", "M5 21 V16.5 H9.5")
