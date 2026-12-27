@@ -1,0 +1,6 @@
+<resources>
+    <color name="shell">#34313A</color>
+    <style name="Theme.Shoegaze" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/shell</item>
+    </style>
+</resources>

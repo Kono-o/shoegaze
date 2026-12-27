@@ -1,0 +1,27 @@
+{
+  "passes": [
+    {"id": "develop", "shader": "develop", "in": ["@src"]},
+    {"id": "defocus", "shader": "defocus", "in": ["develop"], "when": ["blur"]},
+    {"id": "guide0", "shader": "guide", "in": ["defocus"], "short": 270},
+    {"id": "guide1", "shader": "blur", "in": ["guide0"], "short": 270, "set": {"u_dir": [1, 0], "u_radius": 0.03}},
+    {"id": "guide", "shader": "blur", "in": ["guide1"], "short": 270, "set": {"u_dir": [0, 1], "u_radius": 0.03}},
+    {"id": "tone", "shader": "tone", "in": ["defocus", "guide"]},
+    {"id": "bright", "shader": "bright", "in": ["tone"], "short": 540},
+    {"id": "halo1", "shader": "blur", "in": ["bright"], "short": 540, "set": {"u_dir": [1, 0]}, "bind": {"u_radius": "h_radius"}},
+    {"id": "halo", "shader": "blur", "in": ["halo1"], "short": 540, "set": {"u_dir": [0, 1]}, "bind": {"u_radius": "h_radius"}},
+    {"id": "wide0", "shader": "down", "in": ["bright"], "short": 135},
+    {"id": "wide1", "shader": "blur", "in": ["wide0"], "short": 135, "set": {"u_dir": [1, 0]}, "bind": {"u_radius": "b_radius"}},
+    {"id": "wide", "shader": "blur", "in": ["wide1"], "short": 135, "set": {"u_dir": [0, 1]}, "bind": {"u_radius": "b_radius"}},
+    {"id": "smear", "shader": "smear", "in": ["bright"], "short": 270, "when": ["s_on", "s_smear"]},
+    {"id": "flare0", "shader": "down", "in": ["bright"], "short": 180, "whenAny": ["streak", "star"]},
+    {"id": "flare", "shader": "flare", "in": ["flare0", "wide"], "short": 270, "whenAny": ["streak", "star"]},
+    {"id": "film", "shader": "film", "in": ["tone", "halo", "wide", "flare"]},
+    {"id": "ccd", "shader": "ccd", "in": ["film", "halo", "smear"], "sensor": true, "when": ["s_on"]},
+    {"id": "isp", "shader": "isp", "in": ["ccd"], "sensor": true, "when": ["s_on"]},
+    {"id": "dct0", "shader": "dct", "in": ["isp"], "sensor": true, "when": ["s_on", "s_jpeg"], "set": {"u_stage": 0}},
+    {"id": "dct1", "shader": "dct", "in": ["dct0"], "sensor": true, "when": ["s_on", "s_jpeg"], "set": {"u_stage": 1}},
+    {"id": "dct2", "shader": "dct", "in": ["dct1"], "sensor": true, "when": ["s_on", "s_jpeg"], "set": {"u_stage": 2}},
+    {"id": "dct3", "shader": "dct", "in": ["dct2"], "sensor": true, "when": ["s_on", "s_jpeg"], "set": {"u_stage": 3}},
+    {"id": "finish", "shader": "finish", "in": ["dct3", "tone", "@curve", "@lut"], "framed": true}
+  ]
+}

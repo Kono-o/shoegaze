@@ -1,0 +1,14 @@
+{
+  "name": "shoegaze-lab",
+  "private": true,
+  "type": "module",
+  "license": "MPL-2.0",
+  "scripts": {
+    "lab": "node tools/serve.js",
+    "test": "node --test \"tools/*.test.js\"",
+    "thumbs": "node tools/thumbs.js"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1"
+  }
+}
