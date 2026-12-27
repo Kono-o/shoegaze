@@ -21,7 +21,8 @@ import kotlin.math.sqrt
  */
 class GlEngine(private val data: EngineData, private val luts: (String) -> Lut? = { null }) {
     class Target(val tex: Int, val fbo: Int, val w: Int, val h: Int) { var busy = false; var stamp = 0 }
-    private class Uniform(val loc: Int, val type: Int, val size: Int)
+    /** [slot] is the input number for u_tex0 and friends. Sliders can start with "tex" too, so only a lone digit counts. */
+    private class Uniform(val loc: Int, val type: Int, val size: Int, val slot: Int)
     private class Program(val id: Int, val uniforms: Map<String, Uniform>)
     private data class Size(val w: Int, val h: Int, val outW: Int, val outH: Int, val srcAspect: Float, val inset: FloatArray)
 
@@ -193,7 +194,7 @@ class GlEngine(private val data: EngineData, private val luts: (String) -> Lut? 
                 }
             }
             for ((name, u) in prog.uniforms) {
-                if (name.startsWith("u_tex")) { glUniform1i(u.loc, name.last().digitToInt()); continue }
+                if (u.slot >= 0) { glUniform1i(u.loc, u.slot); continue }
                 val value = when (name) {
                     "u_px" -> floatArrayOf(1f / w, 1f / h)
                     "u_res" -> floatArrayOf(w.toFloat(), h.toFloat())
@@ -352,7 +353,7 @@ class GlEngine(private val data: EngineData, private val luts: (String) -> Lut? 
         val size = IntArray(1); val type = IntArray(1)
         Program(id, (0 until n[0]).associate { i ->
             val raw = glGetActiveUniform(id, i, size, 0, type, 0)
-            raw.removeSuffix("[0]") to Uniform(glGetUniformLocation(id, raw), type[0], size[0])
+            raw.removeSuffix("[0]") to Uniform(glGetUniformLocation(id, raw), type[0], size[0], raw.removePrefix("u_tex").singleOrNull()?.digitToIntOrNull() ?: -1)
         })
     }
 

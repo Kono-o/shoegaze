@@ -27,7 +27,9 @@ import androidx.activity.result.contract.ActivityResultContracts.RequestPermissi
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -485,7 +487,7 @@ private fun Root(m: AppModel) {
             }
         }
         UpdatePrompt(update, UpdateActions(m.updater::install, m.updater::later, m.updater::skip, { allowInstall.launch(m.updater.permissionPage()) }))
-        Notice(notice?.let { n -> n.copy(run = { n.run(); m.notice.value = null }) }, Modifier.align(Alignment.BottomCenter).safeDrawingPadding())
+        Notice(notice?.let { n -> n.copy(run = { n.run(); m.notice.value = null }) }, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = if (m.place == Place.Camera) 140.dp else 0.dp)) // clear of the shutter
     }
 }
 

@@ -2,7 +2,7 @@
 
 A camera for Android that makes photos look like they came from somewhere: film, old digicams, instant cameras, and truly terrible toys. There's a full photo editor behind it. Free, open source, no account, no ads, no tracking.
 
-![Nine of the looks](docs/looks.jpg)
+![Twelve of the looks](docs/looks.jpg)
 
 **[Download the latest version](https://github.com/Kono-o/shoegaze/releases/latest)** for Android 8 and up. After that it updates itself: when a new version is out, Shoegaze asks as it opens.
 
