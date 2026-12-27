@@ -28,6 +28,6 @@ adb shell am start -W -n app.shoegaze/.MainActivity >/dev/null
 offered=
 for i in $(seq 40); do
   [ "$(installed)" = "$version" ] && { echo "updated itself to $version"; exit 0; }
-  if tap Update; then [ -z "$offered" ] && echo "tapped Update"; offered=1; sleep 2; shot "$i"; else sleep 2; fi
+  if tap Update || tap Install; then [ -z "$offered" ] && echo "tapped Update"; offered=1; sleep 2; shot "$i"; else sleep 2; fi
 done
 shot stuck; echo "still on $(installed)"; adb logcat -d | grep -E "Shoegaze|PackageInstaller" | tail -40; exit 1
