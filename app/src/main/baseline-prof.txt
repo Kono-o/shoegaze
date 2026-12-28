@@ -1,0 +1,8 @@
+# Compiled when the app is installed, so the first launch and the first scroll are as quick as the hundredth.
+# Compose, CameraX and AndroidX bring their own lists; this one is ours.
+HSPLapp/shoegaze/*;->**(**)**
+HSPLapp/shoegaze/camera/**;->**(**)**
+HSPLapp/shoegaze/data/**;->**(**)**
+HSPLapp/shoegaze/engine/**;->**(**)**
+HSPLapp/shoegaze/ui/**;->**(**)**
+Lapp/shoegaze/**;

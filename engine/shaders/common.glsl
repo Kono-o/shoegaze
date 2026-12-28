@@ -59,3 +59,46 @@ vec3 compressHi(vec3 c, float e) {
   }
   return c * (L / M);
 }
+
+// Where a point of the finished frame sits in the photo. Masks and healing need it as well as develop.
+uniform vec4 u_crop;          // x, y, w, h in the upright image
+uniform float u_srcAspect;    // upright source width / height
+uniform float u_rot90, u_flip, u_straighten, u_lean_v, u_lean_h;
+vec2 level(vec2 uv) {
+  vec2 c = u_crop.xy + uv * u_crop.zw;
+  if (abs(u_lean_v) + abs(u_lean_h) > 1e-4) {   // keystone, sized so the picture always fills the frame
+    vec2 q = c - 0.5, k = vec2(u_lean_h, u_lean_v) * 0.9;
+    c = q * (1.0 - 0.5 * (abs(k.x) + abs(k.y))) / (1.0 + dot(k, q)) + 0.5;
+  }
+  if (abs(u_straighten) > 1e-4) {
+    float a = radians(u_straighten), s = sin(a), k = cos(a);
+    float zoom = 1.0 / (k + abs(s) * max(u_srcAspect, 1.0 / u_srcAspect));
+    vec2 q = (c - 0.5) * vec2(u_srcAspect, 1.0);
+    q = mat2(k, s, -s, k) * q * zoom;
+    c = q / vec2(u_srcAspect, 1.0) + 0.5;
+  }
+  return c;
+}
+// And from there to the file as the camera wrote it.
+vec2 turned(vec2 c) {
+  if (u_flip > 0.5) c.x = 1.0 - c.x;
+  int r = int(u_rot90 + 0.5);
+  if (r == 1) c = vec2(c.y, 1.0 - c.x);
+  else if (r == 2) c = 1.0 - c;
+  else if (r == 3) c = vec2(1.0 - c.y, c.x);
+  return c;
+}
+// The person mask is small. Neighbours of the same colour vote on each pixel, which puts its edge back on the real one.
+float person(sampler2D mask, sampler2D pic, vec2 uv) {
+  vec3 c = sqrt(max(texture(pic, uv).rgb, 0.0));
+  vec2 per = vec2(max(u_aspect, 1.0), max(1.0 / u_aspect, 1.0));
+  float m = 0.0, w = 0.0;
+  for (int i = 0; i < 14; i++) {
+    float th = float(i) * 2.39996;
+    vec2 p = uv + vec2(cos(th), sin(th)) * sqrt(float(i) / 14.0) * 0.014 / per;
+    vec3 d = sqrt(max(texture(pic, p).rgb, 0.0)) - c;
+    float k = exp(-dot(d, d) * 60.0) + 1e-3;
+    m += texture(mask, turned(level(p))).r * k; w += k;
+  }
+  return smoothstep(0.25, 0.75, m / w);
+}

@@ -1,0 +1,11 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="selfie" android:enabled="true" android:icon="@drawable/cut_selfie" android:shortcutShortLabel="@string/cut_selfie">
+        <intent android:action="app.shoegaze.CAMERA" android:targetPackage="app.shoegaze" android:targetClass="app.shoegaze.MainActivity"><extra android:name="mode" android:value="Photo" /><extra android:name="side" android:value="front" /></intent>
+    </shortcut>
+    <shortcut android:shortcutId="film" android:enabled="true" android:icon="@drawable/cut_film" android:shortcutShortLabel="@string/cut_film">
+        <intent android:action="app.shoegaze.CAMERA" android:targetPackage="app.shoegaze" android:targetClass="app.shoegaze.MainActivity"><extra android:name="mode" android:value="Video" /><extra android:name="side" android:value="back" /></intent>
+    </shortcut>
+    <shortcut android:shortcutId="night" android:enabled="true" android:icon="@drawable/cut_night" android:shortcutShortLabel="@string/cut_night">
+        <intent android:action="app.shoegaze.CAMERA" android:targetPackage="app.shoegaze" android:targetClass="app.shoegaze.MainActivity"><extra android:name="mode" android:value="Night" /><extra android:name="side" android:value="back" /></intent>
+    </shortcut>
+</shortcuts>

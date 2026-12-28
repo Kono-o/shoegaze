@@ -4,21 +4,22 @@ A camera for Android that makes photos look like they came from somewhere: film,
 
 ![Twelve of the looks](docs/looks.jpg)
 
-**[Download the latest version](https://github.com/Kono-o/shoegaze/releases/latest)** for Android 8 and up. After that it updates itself: when a new version is out, Shoegaze asks as it opens.
+For Android 8 and up. The first version isn't out yet; when it is, it will be on the [releases page](https://github.com/Kono-o/shoegaze/releases). After that it updates itself: when a new version is out, Shoegaze asks as it opens. Until then you can [build it](#build).
 
-![The camera, its tools, colour grading, and laying out a post](docs/screens.jpg)
+![The camera, choosing a look, manual controls, editing one area, and the gallery](docs/screens.jpg)
 
 ## The camera
 
-See the look live, then change it whenever you like. The untouched original is kept beside every photo.
+Made to be the only camera app on the phone. See the look live, then change it whenever you like. The untouched original is kept beside every photo.
 
-- Photos and video, with the look already on
-- Lens and zoom steps, tap to focus, hold to keep focus and exposure, slide for brightness, swipe to change film
-- Manual ISO, shutter, white balance and focus on phones that allow it
-- RAW (DNG) beside the JPEG, and the phone's own night mode, where the phone offers them
-- Double exposures with the first frame ghosted over the second
-- Burst, timer, grids, level, histogram, light, screen flash for selfies, volume-key shutter
-- Reads QR codes, including looks other people share
+- **Modes:** photo, portrait, night, video, slow motion, time-lapse and panorama. Night and slow motion need a phone that offers them.
+- **Shapes:** 3:4, 4:5, 1:1, 2:3, 9:16, 1:2, 24:65 panoramic and full screen
+- **Aiming:** tap to focus, hold to keep focus and exposure, slide for brightness, pinch or tap for zoom and lenses, swipe to change film
+- **Manual:** ISO, shutter, white balance and focus, each on its own scale, with stripes over blown highlights and an outline on what's sharp
+- **Photos:** burst, timer, motion photos, double exposures, RAW beside the JPEG, screen flash for selfies, the phone's own HDR if you prefer it
+- **Video:** up to 4K, 24, 30 or 60 frames a second, steadying, pause, and photos while you film. The look is already on.
+- **Everywhere else:** opens over the lock screen, from quick settings, from long-press shortcuts and from the power button, and takes photos for other apps that ask
+- **Reads QR codes,** including looks other people share
 
 ## 99 looks
 
@@ -30,15 +31,18 @@ For the feed, colour film, cinema, classic cameras, digicams, terrible cameras, 
 
 ## The editor
 
-- **Light and colour:** dynamic range, tone curves, colour mixer, channel mixer, grading wheels, one-tap correction
-- **Darkroom:** highlight compression, colour density, richness, bleach bypass, printer lights, push and pull, 8 to 65 mm film sizes, chemical stains
-- **LUTs:** any `.cube`, with ARRI LogC3 and Sony S-Log3 input
-- **Retouching:** healing, plus gradient, spot and brush masks
-- **Everything else:** moveable focus blur, mist filters, skin softening, grain, distortions, halftone, pixel palettes, TV, glitch, leaks, dust, frames and crop
+One way to do everything: tap a setting, turn the scale. Double-tap the scale to put it back. Pinch to look closer.
+
+- **Adjust:** light, colour, tone curves, colour mixer, channel mixer, grading wheels, detail, one-tap correction, and any `.cube` LUT, with ARRI LogC3 and Sony S-Log3 input
+- **Retouch:** brushes that smooth skin, lighten, darken, whiten teeth, brighten eyes, calm shine or drain colour, plus healing
+- **Areas:** change part of the photo, chosen with a gradient, a spot, a brush, a colour, a brightness or the people in it. Touch any of them up with the brush. Finding people happens on the phone.
+- **Film:** grain, density, bleach bypass, printer lights, push and pull, 8 to 65 mm film sizes, halation, bloom, digicam sensors and lenses
+- **Effects:** moveable focus blur, blur behind people, halftone, pixel palettes, TV, glitch, leaks, dust and frames
+- **Crop:** common shapes, straighten, turn, mirror, and vertical and horizontal perspective
 
 Every change can be undone, today or next year. Save an edit as your own look and share it as a QR code or a line of text.
 
-**Post** lays a finished photo out for a feed at 4:5, 3:4, square or story size, with borders, a blurred backdrop, or up to five joined slides.
+**Sharing** lays a finished photo out for a feed at 4:5, 3:4, square or story size, with borders, a blurred backdrop, or up to five joined slides.
 
 ## Privacy
 
@@ -46,7 +50,7 @@ Photos never leave the phone unless you share them. Shoegaze uses the internet f
 
 ## Not here yet
 
-Looks on videos you already have, live photos, and editing RAW files inside Shoegaze.
+Looks on videos you already have, and editing RAW files inside Shoegaze.
 
 ## Build
 
@@ -84,4 +88,4 @@ To add a look, read [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
 
-Code and looks are [MPL-2.0](LICENSE). Fonts are under the SIL Open Font Licence, in `licenses/`. Look names are original; they describe a feeling and don't imply any link with a film or camera maker. Photo credits are in [docs/CREDITS.md](docs/CREDITS.md).
+Code and looks are [MPL-2.0](LICENSE). The Recursive font is under the SIL Open Font Licence, and the model that finds people is Google's selfie segmenter under Apache 2.0. Both licences are in `licenses/`. Look names are original; they describe a feeling and don't imply any link with a film or camera maker. Photo credits are in [docs/CREDITS.md](docs/CREDITS.md).

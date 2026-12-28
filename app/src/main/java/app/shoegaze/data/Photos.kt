@@ -55,8 +55,8 @@ object Photos {
     }.getOrNull()
 
     /** Writes a finished JPEG to Pictures/Shoegaze and returns its address. */
-    fun saveToGallery(context: Context, b: Bitmap, takenAt: Long, from: File? = null, keepPlace: Boolean = false): Uri {
-        val name = nameFor("jpg")
+    fun saveToGallery(context: Context, b: Bitmap, takenAt: Long, from: File? = null, keepPlace: Boolean = false, motion: File? = null, motionAt: Long = 0, to: Uri? = null): Uri {
+        val moving = motion != null && motion.length() > 0; val name = nameFor(if (moving) "MP.jpg" else "jpg") // the ending galleries look for
         val temp = File(context.cacheDir, name)
         try {
             temp.outputStream().use { check(b.compress(Bitmap.CompressFormat.JPEG, 96, it)) { "Couldn't write the photo" } }
@@ -70,6 +70,8 @@ object Photos {
                 }
                 saveAttributes()
             }
+            if (moving) MotionPhoto.join(temp, motion!!, motionAt)
+            if (to != null) { checkNotNull(context.contentResolver.openOutputStream(to)) { "The other app's file couldn't be written" }.use { o -> temp.inputStream().use { it.copyTo(o) } }; return to }
             return publish(context, temp, name, "image/jpeg")
         } finally { temp.delete() }
     }

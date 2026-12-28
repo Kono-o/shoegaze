@@ -29,6 +29,14 @@ Things that make a look worth having:
 
 Don't copy code from projects under licences that don't fit MPL-2.0, such as the GPL.
 
+# Changing the app
+
+The interface has one grammar, and new controls should fit it: a strip of cells, each a small label over a reading, and one scale that turns whichever cell is open (`Gauges` in `Parts.kt`). Black panel, one bright colour for what's live, muted colours for families of looks, red only for recording and deleting. Words are plain and in sentence case.
+
+`./gradlew testDebugUnitTest` draws every screen into `app/build/screens`. Look at them before you send a change.
+
+`app/src/main/assets/people.bin` is made by `tools/people-model.py` from Google's selfie segmentation model.
+
 # Releasing
 
 `tools/release.sh 0.0.2 notes.md` builds, checks and publishes a version. It needs the signing key, which only the maintainer has. Android refuses an update signed with a different key, so losing it means everyone has to reinstall.

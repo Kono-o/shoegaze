@@ -42,12 +42,14 @@ class GlEngine(private val data: EngineData, private val luts: (String) -> Lut? 
 
     private val blackTex: Int
     private var secondTex = 0
-    private var brushTex = 0
+    private val brushTex = IntArray(2)
+    private var peopleTex = 0
     private val brush = BrushRaster()
     private var drawn: Pair<List<Stroke>, Float>? = null
-    private var smallTex = 0
-    private var smallFbo = 0
-    private val smallBuf = ByteBuffer.allocateDirect(64 * 64 * 4)
+    private val smalls = HashMap<Int, Pair<Target, ByteBuffer>>()
+    /** Stripes over blown highlights, and lime on whatever is sharp. Only ever drawn on the screen. */
+    var zebra = false
+    var peak = false
 
     private var srcTex = 0
     private var srcExternal = false
@@ -80,11 +82,21 @@ class GlEngine(private val data: EngineData, private val luts: (String) -> Lut? 
     private fun paint(strokes: List<Stroke>, aspect: Float) {
         if (drawn == strokes to aspect) return
         drawn = strokes to aspect
-        if (brushTex != 0) glDeleteTextures(1, intArrayOf(brushTex), 0)
-        brushTex = 0; if (strokes.isEmpty()) return
-        val px = brush.draw(strokes, aspect)
-        brushTex = texture(brush.w, brush.h, GL_RGBA8); glPixelStorei(GL_UNPACK_ALIGNMENT, 4)
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, brush.w, brush.h, GL_RGBA, GL_UNSIGNED_BYTE, px)
+        for (i in 0..1) if (brushTex[i] != 0) { glDeleteTextures(1, brushTex, i); brushTex[i] = 0 }
+        if (strokes.isEmpty()) return
+        brush.draw(strokes, aspect).forEachIndexed { i, px ->
+            if (px == null) return@forEachIndexed
+            brushTex[i] = texture(brush.w, brush.h, GL_RGBA8); glPixelStorei(GL_UNPACK_ALIGNMENT, 4)
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, brush.w, brush.h, GL_RGBA, GL_UNSIGNED_BYTE, px)
+        }
+    }
+
+    /** Where the people are, as [n] x [n] bytes over the photo as taken. Null forgets them. */
+    fun setPeople(mask: ByteArray?, n: Int) {
+        if (mask == null) { if (peopleTex != 0) glDeleteTextures(1, intArrayOf(peopleTex), 0); peopleTex = 0; return }
+        if (peopleTex == 0) peopleTex = texture(n, n, GL_R8) else { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, peopleTex) }
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1)
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, n, n, GL_RED, GL_UNSIGNED_BYTE, ByteBuffer.allocateDirect(n * n).put(mask).also { it.flip() })
     }
 
     private fun loadLut(id: String?) {
@@ -189,7 +201,8 @@ class GlEngine(private val data: EngineData, private val luts: (String) -> Lut? 
                     "@curve" -> glBindTexture(GL_TEXTURE_2D, curveTex)
                     "@lut" -> glBindTexture(GL_TEXTURE_3D, lutTex)
                     "@second" -> glBindTexture(GL_TEXTURE_2D, if (secondTex != 0) secondTex else blackTex)
-                    "@brush" -> glBindTexture(GL_TEXTURE_2D, if (brushTex != 0) brushTex else blackTex)
+                    "@brush", "@brush2" -> brushTex[if (key == "@brush") 0 else 1].let { t -> glBindTexture(GL_TEXTURE_2D, if (t != 0) t else blackTex) }
+                    "@people" -> glBindTexture(GL_TEXTURE_2D, if (peopleTex != 0) peopleTex else blackTex)
                     else -> glBindTexture(GL_TEXTURE_2D, live.getValue(key).tex)
                 }
             }
@@ -227,7 +240,7 @@ class GlEngine(private val data: EngineData, private val luts: (String) -> Lut? 
     }
 
     /** Draws a finished picture into the current window surface, centred. */
-    fun present(t: Target, viewW: Int, viewH: Int, fill: Boolean, clear: FloatArray) {
+    fun present(t: Target, viewW: Int, viewH: Int, fill: Boolean, clear: FloatArray, aids: Boolean = false) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0)
         glViewport(0, 0, viewW, viewH)
         glClearColor(clear[0], clear[1], clear[2], 1f); glClear(GL_COLOR_BUFFER_BIT)
@@ -235,15 +248,16 @@ class GlEngine(private val data: EngineData, private val luts: (String) -> Lut? 
         val s = if (fill) max(a, b) else min(a, b)
         val w = (t.w * s).roundToInt(); val h = (t.h * s).roundToInt()
         glViewport((viewW - w) / 2, (viewH - h) / 2, w, h)
-        copy(t, flip = true, toSrgb = wide, argb = false)
+        copy(t, flip = true, toSrgb = wide, argb = false, aids = aids)
     }
 
-    private fun copy(t: Target, flip: Boolean, toSrgb: Boolean, argb: Boolean) {
+    private fun copy(t: Target, flip: Boolean, toSrgb: Boolean, argb: Boolean, aids: Boolean = false) {
         val p = program("present", false)
         fun flag(name: String, on: Boolean) = glUniform1f(p.uniforms.getValue(name).loc, if (on) 1f else 0f)
         glUseProgram(p.id); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, t.tex)
         glUniform1i(p.uniforms.getValue("u_tex0").loc, 0)
-        flag("u_flipY", flip); flag("u_wide", toSrgb); flag("u_argb", argb)
+        flag("u_flipY", flip); flag("u_wide", toSrgb); flag("u_argb", argb); flag("u_zebra", aids && zebra); flag("u_peak", aids && peak)
+        glUniform1f(p.uniforms.getValue("u_time").loc, frame % 60 / 60f)
         glDrawArrays(GL_TRIANGLES, 0, 3)
     }
 
@@ -271,19 +285,36 @@ class GlEngine(private val data: EngineData, private val luts: (String) -> Lut? 
         return out
     }
 
+    /** A tiny square copy, drawn by [paint] and read back as RGBA. The buffer is reused, so finish with it before the next call. */
+    private fun small(n: Int, paint: () -> Unit): ByteBuffer {
+        val (t, buf) = smalls.getOrPut(n) {
+            val tex = texture(n, n, GL_RGBA8); val f = IntArray(1); glGenFramebuffers(1, f, 0)
+            glBindFramebuffer(GL_FRAMEBUFFER, f[0]); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0)
+            Target(tex, f[0], n, n) to ByteBuffer.allocateDirect(n * n * 4)
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, t.fbo); glViewport(0, 0, n, n); paint()
+        buf.clear(); glPixelStorei(GL_PACK_ALIGNMENT, 4); glReadPixels(0, 0, n, n, GL_RGBA, GL_UNSIGNED_BYTE, buf)
+        return buf
+    }
+
     /** Brightness histogram of a finished picture, 0 to 1 per bin. Reads a tiny copy, so it's cheap enough to run live. */
     fun tones(t: Target): FloatArray {
-        val n = 64
-        if (smallTex == 0) {
-            smallTex = texture(n, n, GL_RGBA8); val f = IntArray(1); glGenFramebuffers(1, f, 0); smallFbo = f[0]
-            glBindFramebuffer(GL_FRAMEBUFFER, smallFbo); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, smallTex, 0)
-        }
-        glBindFramebuffer(GL_FRAMEBUFFER, smallFbo); glViewport(0, 0, n, n); copy(t, flip = false, toSrgb = wide, argb = false)
-        smallBuf.clear(); glPixelStorei(GL_PACK_ALIGNMENT, 4); glReadPixels(0, 0, n, n, GL_RGBA, GL_UNSIGNED_BYTE, smallBuf)
+        val px = small(64) { copy(t, flip = false, toSrgb = wide, argb = false) }
         val out = FloatArray(BINS)
-        val c = { k: Int -> smallBuf.get(k).toInt() and 255 }
-        for (i in 0 until n * n) { out[((c(i * 4) * 54 + c(i * 4 + 1) * 183 + c(i * 4 + 2) * 19) shr 8) * BINS / 256] += 1f }
+        val c = { k: Int -> px.get(k).toInt() and 255 }
+        for (i in 0 until 64 * 64) { out[((c(i * 4) * 54 + c(i * 4 + 1) * 183 + c(i * 4 + 2) * 19) shr 8) * BINS / 256] += 1f }
         val top = maxOf(out.max(), 1f); return FloatArray(BINS) { sqrt(out[it] / top) }
+    }
+
+    /** The source before any look, squeezed into [n] x [n] packed RGB. */
+    fun peek(n: Int): IntArray {
+        val px = small(n) {
+            val p = program("peek", srcExternal); glUseProgram(p.id); glActiveTexture(GL_TEXTURE0)
+            glBindTexture(if (srcExternal) GLES11Ext.GL_TEXTURE_EXTERNAL_OES else GL_TEXTURE_2D, srcTex)
+            glUniform1i(p.uniforms.getValue("u_tex0").loc, 0); glUniformMatrix4fv(p.uniforms.getValue("u_srcMatrix").loc, 1, false, srcMatrix, 0)
+            glDisable(GL_BLEND); glDrawArrays(GL_TRIANGLES, 0, 3)
+        }
+        return IntArray(n * n) { i -> (px.get(i * 4).toInt() and 255 shl 16) or (px.get(i * 4 + 1).toInt() and 255 shl 8) or (px.get(i * 4 + 2).toInt() and 255) }
     }
 
     /** Frees the large textures an export leaves behind. */
@@ -324,7 +355,7 @@ class GlEngine(private val data: EngineData, private val luts: (String) -> Lut? 
         GL_FLOAT -> glUniform1fv(u.loc, min(u.size, v.size), v, 0)
         GL_FLOAT_VEC2 -> glUniform2fv(u.loc, 1, v, 0)
         GL_FLOAT_VEC3 -> glUniform3fv(u.loc, 1, v, 0)
-        GL_FLOAT_VEC4 -> glUniform4fv(u.loc, 1, v, 0)
+        GL_FLOAT_VEC4 -> glUniform4fv(u.loc, min(u.size, v.size / 4), v, 0)
         GL_FLOAT_MAT4 -> glUniformMatrix4fv(u.loc, 1, false, v, 0)
         else -> error("Unhandled uniform type ${u.type}")
     }

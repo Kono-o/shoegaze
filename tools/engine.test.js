@@ -69,8 +69,11 @@ test('preview and export agree on shadow brightness', async () => {
   const a = patch(await pixels(r, 480), 0.06, 0.8, 12)[1], c = patch(await pixels(r, 960), 0.06, 0.8, 24)[1];
   assert.ok(Math.abs(a - c) < 6, `${a} vs ${c}`);
 });
+const AREA = 20;   // numbers per area, see maskFields in params.json
+const FIELDS = ['kind', 'ax', 'ay', 'bx', 'by', 'feather', 'invert', 'touched', 'exposure', 'temp', 'tint', 'hue', 'contrast', 'highlights', 'shadows', 'saturation', 'clarity', 'texture', 'soft', 'whites'];
+const area = (o, i = 0) => { const m = Array(8 * AREA).fill(0); for (const [k, v] of Object.entries(o)) m[i * AREA + FIELDS.indexOf(k)] = v; return m; };
 test('masks, crop, rotate and frames change only what they should', async () => {
-  const mask = Array(56).fill(0); [2, 0.25, 0.17, 0.1, 0.15, 0.3, 0, 1.5].forEach((v, i) => { mask[i] = v; });
+  const mask = area({ kind: 2, ax: 0.25, ay: 0.17, bx: 0.1, by: 0.15, feather: 0.3, exposure: 1.5 });
   const a = await pixels({ look: 'clean' }), m = await pixels({ look: 'clean', photo: { mask } });
   assert.ok(m.at(0.25, 0.17)[0] - a.at(0.25, 0.17)[0] > 30); assert.ok(Math.abs(m.at(0.75, 0.17)[0] - a.at(0.75, 0.17)[0]) < 3);
   const r = await pixels({ look: 'clean', photo: { rot90: 1 } }); assert.deepEqual([r.w, r.h], [640, 960]);
@@ -95,16 +98,54 @@ test('camera log LUTs see 18% grey where the makers put it', async () => {
   await b.page.evaluate(() => window.lut(null));
 });
 test('masks stay on the same spot when the crop changes', async () => {
-  const mask = Array(56).fill(0); [2, 0.75, 0.17, 0.08, 0.12, 0.3, 0, -3].forEach((v, i) => { mask[i] = v; });
+  const mask = area({ kind: 2, ax: 0.75, ay: 0.17, bx: 0.08, by: 0.12, feather: 0.3, exposure: -3 });
   const p = await pixels({ look: 'clean', photo: { mask, crop: [0.5, 0, 0.5, 0.33] } });
   assert.ok(p.at(0.5, 0.5)[0] < 110 && p.at(0.95, 0.5)[0] > 235, `${p.at(0.5, 0.5)} ${p.at(0.95, 0.5)}`);
 });
 const painted = (w, h, js) => `(() => { const c = document.createElement('canvas'); c.width = ${w}; c.height = ${h}; const x = c.getContext('2d'); ${js}; return c.toDataURL('image/png'); })()`;
 test('a painted mask changes only what was painted', async () => {
-  const mask = Array(56).fill(0); mask[14] = 3; mask[14 + 7] = 2;   // second mask reads the green channel
+  const mask = area({ kind: 3, exposure: 2 }, 1);   // second area reads the green channel
   await b.page.evaluate(`window.extra('@brush', ${painted(64, 64, "x.fillStyle='#000'; x.fillRect(0,0,64,64); x.fillStyle='#0f0'; x.fillRect(0,0,16,16)")})`);
   const p = await pixels({ look: 'clean', photo: { mask } }), a = (await b.page.evaluate(() => window.extra('@brush', null)), await pixels({ look: 'clean' }));
   assert.ok(p.at(0.15, 0.1)[0] - a.at(0.15, 0.1)[0] > 25); assert.ok(Math.abs(p.at(0.6, 0.1)[0] - a.at(0.6, 0.1)[0]) < 3);
+});
+test('areas can pick a colour, a brightness or everything, and be touched up by hand', async () => {
+  const a = await pixels({ look: 'clean' }), red = [0.06, 0.5], blue = [0.44, 0.5], lift = (p, q, at) => Math.max(...patch(p, ...at)) - Math.max(...patch(q, ...at));
+  const [r, g, l] = patch(a, ...red).map(v => ((v / 255 + 0.055) / 1.055) ** 2.4);
+  const col = await pixels({ look: 'clean', photo: { mask: area({ kind: 4, ax: r, ay: g, bx: l, feather: 0.1, exposure: -2 }) } });
+  assert.ok(lift(col, a, red) < -60, 'its own colour'); assert.ok(Math.abs(lift(col, a, blue)) < 4, 'not another one');
+  const dark = await pixels({ look: 'clean', photo: { mask: area({ kind: 5, ax: 0, ay: 0.55, feather: 0.1, exposure: 1.5 }) } });
+  assert.ok(dark.at(0.15, 0.15)[0] - a.at(0.15, 0.15)[0] > 15 && Math.abs(dark.at(0.95, 0.15)[0] - a.at(0.95, 0.15)[0]) < 3, 'dark parts only');
+  const all = { kind: 7, exposure: -1.5 }, whole = await pixels({ look: 'clean', photo: { mask: area(all, 5) } });
+  assert.ok(whole.at(0.8, 0.15)[0] < a.at(0.8, 0.15)[0] - 40);
+  // Sixth area: the green channel of the second sheet. Black there takes the area away, grey leaves it alone.
+  await b.page.evaluate(`window.extra('@brush2', ${painted(64, 64, "x.fillStyle='#808080'; x.fillRect(0,0,64,64); x.fillStyle='#000'; x.fillRect(32,0,32,64)")})`);
+  const cut = await pixels({ look: 'clean', photo: { mask: area({ ...all, touched: 1 }, 5) } }); await b.page.evaluate(() => window.extra('@brush2', null));
+  assert.ok(Math.abs(cut.at(0.8, 0.15)[0] - a.at(0.8, 0.15)[0]) < 3 && cut.at(0.4, 0.15)[0] < a.at(0.4, 0.15)[0] - 20);
+});
+test('the person mask follows the photo when it is turned, and blur leaves the person alone', async () => {
+  await b.page.evaluate(`window.extra('@people', ${painted(64, 64, "x.fillStyle='#000'; x.fillRect(0,0,64,64); x.fillStyle='#fff'; x.fillRect(0,0,32,64)")})`);
+  const mask = area({ kind: 6, exposure: -3 }), up = await pixels({ look: 'clean', photo: { mask } }), a = await pixels({ look: 'clean' });
+  assert.ok(up.at(0.35, 0.15)[0] < a.at(0.35, 0.15)[0] - 25 && Math.abs(up.at(0.8, 0.15)[0] - a.at(0.8, 0.15)[0]) < 3);
+  const t = await pixels({ look: 'clean', photo: { mask, rot90: 1 } }), ta = await pixels({ look: 'clean', photo: { rot90: 1 } });
+  assert.ok(t.at(0.85, 0.35)[0] < ta.at(0.85, 0.35)[0] - 25 && Math.abs(t.at(0.85, 0.8)[0] - ta.at(0.85, 0.8)[0]) < 3);
+  const soft = await pixels({ look: 'clean', params: { blur: 1, blur_shape: 3 } }); await b.page.evaluate(() => window.extra('@people', null));
+  const step = (p, x) => { let g = 0; for (let i = -6; i < 6; i++) g = Math.max(g, Math.abs(p.at(x + i / 960, 0.5)[1] - p.at(x + (i + 2) / 960, 0.5)[1])); return g; };
+  assert.ok(step(soft, 0.125) > step(a, 0.125) * 0.8, 'the person stays sharp'); assert.ok(step(soft, 0.75) < step(a, 0.75) * 0.4, 'the rest does not');
+});
+test('the airbrush evens out noise and keeps edges', async () => {
+  // Skin-coloured noise on the left, dark noise on the right, a hard edge between.
+  await b.page.evaluate(`window.load((() => { const c = document.createElement('canvas'); c.width = 480; c.height = 480; const x = c.getContext('2d'), d = x.createImageData(480, 480);
+    for (let i = 0; i < 480 * 480; i++) { const k = i % 480 < 240 ? 1 : 0.3, n = ((i * 7919) % 41 - 20) * k; d.data.set([210 * k + n, 160 * k + n, 135 * k + n, 255], i * 4); } x.putImageData(d, 0, 0); return c.toDataURL('image/png'); })())`);
+  const a = await pixels({ look: 'clean' }), s = await pixels({ look: 'clean', photo: { mask: area({ kind: 7, soft: 1 }) } }); await b.page.evaluate(`window.load(${chart})`);
+  const rough = p => { let t = 0; for (let i = 0; i < 60; i++) t += Math.abs(p.at(0.1 + i / 480, 0.5)[0] - p.at(0.1 + (i + 1) / 480, 0.5)[0]); return t / 60; };
+  assert.ok(rough(s) < rough(a) * 0.55, `${rough(a)} then ${rough(s)}`);
+  assert.ok(Math.abs((patch(s, 0.48, 0.5, 3)[0] - patch(s, 0.52, 0.5, 3)[0]) - (patch(a, 0.48, 0.5, 3)[0] - patch(a, 0.52, 0.5, 3)[0])) < 6, 'the edge is as hard as it was');
+});
+test('leaning the picture always fills the frame', async () => {
+  for (const photo of [{ lean_v: 1, lean_h: 1 }, { lean_v: -1, straighten: 20 }, { lean_h: -0.6 }]) { const p = await pixels({ look: 'clean', photo }); assert.deepEqual([p.w, p.h], [960, 640]); }
+  const a = await pixels({ look: 'clean' }), p = await pixels({ look: 'clean', photo: { lean_v: 0.8 } });
+  assert.ok(Math.abs(p.at(0.5, 0.5)[0] - a.at(0.5, 0.5)[0]) < 6, 'the middle stays put');
 });
 test('healing removes a lamp and keeps the light around it, turned or not', async () => {
   const heal = Array(60).fill(0); [0.5, 0.8125, 0.2, 0.8125, 0.07].forEach((v, i) => { heal[i] = v; });

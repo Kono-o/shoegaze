@@ -4,6 +4,7 @@ uniform sampler2D u_tex0;   // look output
 uniform sampler2D u_tex1;   // clean toned image, for the strength slider
 uniform sampler2D u_tex2;   // 256x1 curves: r,g,b with master baked in
 uniform sampler3D u_tex3;   // imported .cube LUT
+uniform float u_mask_show;
 uniform float u_lut_size, u_lut_amount, u_lut_input, u_wide;
 uniform float u_mirror, u_pixelate, u_split, u_glitch, u_halftone, u_dots, u_duotone, u_crt, u_edges;
 uniform float u_print_c, u_print_m, u_print_y, u_density, u_rich, u_bleach, u_skin, u_chem, u_flicker, u_tick;
@@ -346,6 +347,7 @@ void main() {
     if (fr == 4) paper = vec3(0.0);
     c = mix(paper, c, inside);
   }
+  if (u_mask_show > 0.5) c = mix(c, vec3(1.0, 0.16, 0.30) * (0.35 + 0.65 * lum(c)), texture(u_tex1, at).a * 0.62);
   // Half an 8-bit step of dither stops banding in skies.
   c += (hash1(ivec2(gl_FragCoord.xy), 99u) - 0.5) / 255.0;
   o_color = vec4(clamp(c, 0.0, 1.0), 1.0);

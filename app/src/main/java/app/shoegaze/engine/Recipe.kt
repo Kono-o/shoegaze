@@ -52,7 +52,7 @@ fun EngineData.lookOf(r: Recipe): Look = r.own?.takeIf { it.id == r.look } ?: lo
 fun EngineData.resolve(r: Recipe): Values {
     val look = lookOf(r)
     val out = LinkedHashMap<String, FloatArray>(params.size + 1)
-    for (p in params) out[p.id] = (r.photo[p.id] ?: r.params[p.id] ?: look.params[p.id] ?: p.def).toFloatArray()
+    for (p in params) out[p.id] = (r.photo[p.id] ?: r.params[p.id] ?: look.params[p.id] ?: p.def).let { if (it.size == p.def.size) it else p.def }.toFloatArray()
     for (v in vibes) {
         val amount = r.vibes[v.id] ?: continue
         for ((id, k) in v.add) out.getValue(id)[0] += amount * k
@@ -103,7 +103,7 @@ fun Recipe.toJson() = JsonObject(buildMap {
     curves?.let { put("curve", it.json()) }
     own?.let { put("own", it.toJson()) }
     lut?.let { put("lut", JsonPrimitive(it)) }
-    if (strokes.isNotEmpty()) put("strokes", JsonArray(strokes.map { s -> JsonObject(mapOf("area" to JsonPrimitive(s.area), "r" to JsonPrimitive(s.r), "erase" to JsonPrimitive(s.erase), "pts" to JsonArray(s.pts.map(::JsonPrimitive)))) }))
+    if (strokes.isNotEmpty()) put("strokes", JsonArray(strokes.map { s -> JsonObject(mapOf("area" to JsonPrimitive(s.area), "r" to JsonPrimitive(s.r), "erase" to JsonPrimitive(s.erase), "pts" to JsonArray(s.pts.map(::JsonPrimitive)), "flow" to JsonPrimitive(s.flow), "over" to JsonPrimitive(s.over), "soft" to JsonPrimitive(s.soft))) }))
 })
 
 fun recipeFromJson(o: JsonObject) = Recipe(
@@ -113,7 +113,7 @@ fun recipeFromJson(o: JsonObject) = Recipe(
     photo = o["photo"]?.jsonObject?.mapValues { it.value.floats() } ?: emptyMap(),
     curves = o["curve"]?.curves(), own = o["own"]?.jsonObject?.let(::lookFromJson),
     lut = o["lut"]?.jsonPrimitive?.content,
-    strokes = o.arr("strokes").map { it.jsonObject }.map { Stroke(it.num("area", 0f).toInt(), it.num("r", 0.05f), it["erase"]?.jsonPrimitive?.content == "true", it.arr("pts").floats()) },
+    strokes = o.arr("strokes").map { it.jsonObject }.map { Stroke(it.num("area", 0f).toInt(), it.num("r", 0.05f), it["erase"]?.jsonPrimitive?.content == "true", it.arr("pts").floats(), it.num("flow", 1f), it["over"]?.jsonPrimitive?.content == "true", it.num("soft", 0.45f)) },
 )
 
 private fun colour(e: JsonElement) = (0xFF000000 or e.jsonPrimitive.content.removePrefix("#").toLong(16)).toInt()

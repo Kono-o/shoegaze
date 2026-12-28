@@ -1,6 +1,7 @@
 // Real bokeh: a disc of light per point, highlights kept bright so they open into balls.
 // Used for tilt-shift, toy depth of field and swirly portrait lenses.
 uniform sampler2D u_tex0;
+uniform sampler2D u_tex1;     // where the people are
 uniform float u_blur, u_blur_shape, u_blur_x, u_blur_y, u_blur_zone, u_blur_angle, u_blur_swirl;
 void main() {
   vec2 per = vec2(max(u_aspect, 1.0), max(1.0 / u_aspect, 1.0));
@@ -9,7 +10,9 @@ void main() {
   float away = u_blur_shape < 0.5 ? length(q)                                    // spot in focus
              : u_blur_shape < 1.5 ? abs(dot(q, vec2(-sin(a), cos(a))))           // band in focus
              : 9.0;                                                              // all of it
-  float R = u_blur * 0.045 * smoothstep(u_blur_zone * 0.6, u_blur_zone * 0.6 + 0.35, away);
+  bool people = u_blur_shape > 2.5;                                              // everyone in focus
+  float keep = people ? person(u_tex1, u_tex0, v_uv) : 0.0;
+  float R = u_blur * 0.045 * (people ? 1.0 - keep : smoothstep(u_blur_zone * 0.6, u_blur_zone * 0.6 + 0.35, away));
   vec3 c = texture(u_tex0, v_uv).rgb;
   if (R * u_short < 0.6) { o_color = vec4(c, 1.0); return; }
   // Swirl: the disc is cut into a cat's eye that turns around the centre of the lens.
@@ -23,7 +26,8 @@ void main() {
     float along = dot(o, rd); o += rd * along * (cut - 1.0);
     vec3 t = texture(u_tex0, v_uv + o * R / per).rgb;
     float k = 1.0 + 1.6 * smoothstep(0.7, 2.6, lum(t)) + 0.35 * r;               // bright rim
+    if (people) k *= 1.02 - smoothstep(0.3, 0.7, texture(u_tex1, turned(level(v_uv + o * R / per))).r); // no glow of skin around the shoulders
     s += t * k; w += k;
   }
-  o_color = vec4(s / w, 1.0);
+  o_color = vec4(mix(s / w, c, keep), 1.0);
 }

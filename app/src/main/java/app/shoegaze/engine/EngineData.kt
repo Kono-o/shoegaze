@@ -72,7 +72,7 @@ class EngineData(
                 categories = l.arr("categories").map { it.jsonObject.str("id") to it.jsonObject.str("label") },
                 looks = l.arr("looks").map { lookFromJson(it.jsonObject) },
                 passes = passes,
-                shaders = (passes.map { it.shader } + listOf("common", "present")).distinct()
+                shaders = (passes.map { it.shader } + listOf("common", "peek", "present")).distinct()
                     .associateWith { read("shaders/$it.glsl") },
                 gauges = p.arr("gauges").map { g -> Gauge(g.jsonObject.str("label"), g.jsonObject["set"]!!.jsonObject.mapValues { it.value.jsonPrimitive.float }) },
             )

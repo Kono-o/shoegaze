@@ -66,8 +66,8 @@ class EngineLogicTest {
     }
 
     @Test fun `four turns or two mirrors change nothing`() {
-        val mask = List(56) { 0f }.toMutableList().apply { listOf(1f, .2f, .1f, .3f, .6f).forEachIndexed { i, v -> this[i] = v }; listOf(2f, .7f, .4f, .2f, .1f).forEachIndexed { i, v -> this[14 + i] = v } }
-        val r = Recipe(photo = mapOf("crop" to listOf(.1f, .2f, .5f, .6f), "rot90" to listOf(0f), "flip" to listOf(0f), "straighten" to listOf(3f), "mask" to mask))
+        val mask = List(160) { 0f }.toMutableList().apply { listOf(1f, .2f, .1f, .3f, .6f).forEachIndexed { i, v -> this[i] = v }; listOf(2f, .7f, .4f, .2f, .1f).forEachIndexed { i, v -> this[Geometry.STRIDE + i] = v } }
+        val r = Recipe(photo = mapOf("crop" to listOf(.1f, .2f, .5f, .6f), "rot90" to listOf(0f), "flip" to listOf(0f), "straighten" to listOf(3f), "lean_v" to listOf(.2f), "lean_h" to listOf(-.3f), "mask" to mask))
         fun same(a: Recipe, b: Recipe) = a.photo.forEach { (k, v) -> assertArrayEquals(k, v.toFloatArray(), b.photo[k]!!.toFloatArray(), 1e-5f) }
         same(r, (1..4).fold(r) { a, _ -> Geometry.turn(a) }); same(r, Geometry.mirror(Geometry.mirror(r)))
         assertArrayEquals(floatArrayOf(.2f, .1f, .6f, .5f), Geometry.turn(r).photo["crop"]!!.toFloatArray(), 1e-5f)

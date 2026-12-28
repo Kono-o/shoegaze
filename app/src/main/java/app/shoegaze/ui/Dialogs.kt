@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -29,22 +28,18 @@ class UpdateActions(val go: (Release) -> Unit = {}, val later: () -> Unit = {}, 
 
 @Composable
 fun UpdatePrompt(step: UpdateStep, a: UpdateActions) {
-    @Composable fun title(t: String) = Text(t, style = Badge.copy(fontSize = 20.sp))
     when (step) {
         UpdateStep.Idle -> {}
-        is UpdateStep.Offer -> AlertDialog(a.later, title = { title("Shoegaze ${step.release.version} is out") },
-            text = { Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
-                Text(plain(step.release.notes).ifBlank { "A newer version is ready." }, style = Text16); Gap(10.dp)
-                Text("${tenths(step.release.size / 1_000_000f)} MB. Your photos, looks and settings stay.", color = LocalBody.current.soft)
-            } },
-            confirmButton = { TextKey("Update", { a.go(step.release) }, strong = true) }, dismissButton = { Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { TextKey("Skip", { a.skip(step.release) }); TextKey("Later", a.later) } })
-        is UpdateStep.NeedsPermission -> AlertDialog(a.later, title = { title("One switch first") },
-            text = { Text("Android only lets Shoegaze update itself once you turn on \"Allow from this source\" for it. You only do this once.", style = Text16) },
-            confirmButton = { TextKey("Open settings", a.allow, strong = true) }, dismissButton = { TextKey("Not now", a.later) })
-        is UpdateStep.Fetching -> AlertDialog({}, title = { title("Downloading ${step.release.version}") }, text = { Bar(step.part) }, confirmButton = { TextKey("Cancel", a.later) })
-        is UpdateStep.Installing -> AlertDialog({}, title = { title("Installing ${step.release.version}") }, text = { Text("Android may ask you to confirm. Shoegaze closes while it updates.", style = Text16) }, confirmButton = { TextKey("Hide", a.later) })
-        is UpdateStep.Failed -> AlertDialog(a.later, title = { title("The update didn't go in") }, text = { Text(step.why, style = Text16) },
-            confirmButton = { TextKey("Try again", { a.go(step.release) }, strong = true) }, dismissButton = { TextKey("Later", a.later) })
+        is UpdateStep.Offer -> Card("Shoegaze ${step.release.version} is out", a.later, { CardKey("Skip") { a.skip(step.release) }; CardKey("Later", a.later); Pill("Update", { a.go(step.release) }, strong = true) }) {
+            Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
+                Text(plain(step.release.notes).ifBlank { "A newer version is ready." }); Gap(10.dp)
+                Text("${tenths(step.release.size / 1_000_000f)} MB. Your photos, looks and settings stay.", color = Panel.Dim)
+            }
+        }
+        is UpdateStep.NeedsPermission -> Card("One switch first", a.later, { CardKey("Not now", a.later); Pill("Open settings", a.allow, strong = true) }) { Text("Android only lets Shoegaze update itself once you turn on \"Allow from this source\" for it. You only do this once.", color = Panel.Dim) }
+        is UpdateStep.Fetching -> Card("Downloading ${step.release.version}", {}, { CardKey("Cancel", a.later) }, solid = true) { Bar(step.part) }
+        is UpdateStep.Installing -> Card("Installing ${step.release.version}", {}, { CardKey("Hide", a.later) }, solid = true) { Text("Android may ask you to confirm. Shoegaze closes while it updates.", color = Panel.Dim) }
+        is UpdateStep.Failed -> Card("The update didn't go in", a.later, { CardKey("Later", a.later); Pill("Try again", { a.go(step.release) }, strong = true) }) { Text(step.why, color = Panel.Dim) }
     }
 }
 
@@ -53,10 +48,10 @@ internal fun plain(md: String) = md.lines().joinToString("\n") { it.replace(Rege
 
 @Composable
 private fun Bar(part: Float) {
-    val b = LocalBody.current
+    val accent = LocalAccent.current.colour
     Column {
-        Text("${(part * 100).toInt()}%", style = Text16); Gap(8.dp)
-        Canvas(Modifier.fillMaxWidth().height(8.dp).semantics { contentDescription = "Downloaded" }) { val r = CornerRadius(size.height / 2); drawRoundRect(b.groove, cornerRadius = r); drawRoundRect(b.bloom, size = Size(size.width * part, size.height), cornerRadius = r) }
+        Text("${(part * 100).toInt()}%", style = Type.Big); Gap(8.dp)
+        Canvas(Modifier.fillMaxWidth().height(4.dp).semantics { contentDescription = "Downloaded" }) { val r = CornerRadius(size.height / 2); drawRoundRect(Panel.Lift, cornerRadius = r); drawRoundRect(accent, size = Size(size.width * part, size.height), cornerRadius = r) }
     }
 }
 
@@ -64,14 +59,12 @@ private fun Bar(part: Float) {
 @Composable
 fun LookCard(look: Look, code: String, onSend: () -> Unit, onClose: () -> Unit) {
     val grid = remember(code) { runCatching { Codes.make(code) }.getOrNull() }
-    AlertDialog(onClose, title = { Text(look.name, style = Badge.copy(fontSize = 20.sp)) }, text = {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            if (grid != null) Canvas(Modifier.fillMaxWidth().aspectRatio(1f).clip(BoxShape).background(Color.White).semantics { contentDescription = "QR code for ${look.name}" }) {
-                val n = grid.width; val k = size.width / n
-                // Slightly oversized squares, so no hairlines show between them.
-                for (y in 0 until n) for (x in 0 until n) if (grid[x, y]) drawRect(Color.Black, Offset(x * k, y * k), Size(k + 0.6f, k + 0.6f))
-            }
-            Gap(12.dp); Text(if (grid != null) "Point another phone's Shoegaze camera at this, or send it as text." else "This look is too detailed for a QR code. Send it as text instead.", style = Text16)
+    Card(look.name, onClose, { CardKey("Close", onClose); Pill("Send as text", onSend, strong = true) }) {
+        if (grid != null) Canvas(Modifier.fillMaxWidth().aspectRatio(1f).clip(PrintShape).background(Color.White).semantics { contentDescription = "QR code for ${look.name}" }) {
+            val n = grid.width; val k = size.width / n
+            // Slightly oversized squares, so no hairlines show between them.
+            for (y in 0 until n) for (x in 0 until n) if (grid[x, y]) drawRect(Color.Black, Offset(x * k, y * k), Size(k + 0.6f, k + 0.6f))
         }
-    }, confirmButton = { TextKey("Send as text", onSend, strong = true) }, dismissButton = { TextKey("Close", onClose) })
+        Gap(12.dp); Text(if (grid != null) "Point another phone's Shoegaze camera at this, or send it as text." else "This look is too detailed for a QR code. Send it as text instead.", color = Panel.Dim)
+    }
 }

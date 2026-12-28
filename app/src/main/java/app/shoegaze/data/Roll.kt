@@ -19,12 +19,22 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** One photo: an untouched original plus the recipe for what to do to it. */
-data class Shot(val id: String, val dir: File, val recipe: Recipe, val takenAt: Long, val thumbStamp: Long) {
+/** One photo: an untouched original plus the recipe for what to do to it. Or one film, which lives in the phone's gallery at [film]. */
+data class Shot(val id: String, val dir: File, val recipe: Recipe, val takenAt: Long, val thumbStamp: Long, val film: String? = null, val starred: Boolean = false, val hasMotion: Boolean = false) {
     val original get() = File(dir, "original.jpg")
     val thumb get() = File(dir, "thumb.webp")
     /** The other half of a double exposure, when there is one. */
     val second get() = File(dir, "second.jpg")
+    /** The finished picture at screen size, for looking through. */
+    val view get() = File(dir, "view.jpg")
+    /** Where the people are, once something has needed to know. */
+    val people get() = File(dir, "people")
+    /** The second and a half around the photo, when it was taken with motion on. */
+    val motion get() = File(dir, "motion.mp4")
+    /** Has a [motion] to play. Known up front so lists needn't ask the disk. */
+    val moving get() = hasMotion
+    /** Addresses of the copies in the phone's gallery, oldest first. */
+    val copies get() = File(dir, "saved").takeIf { it.exists() }?.readLines()?.filter { it.isNotBlank() } ?: emptyList()
 }
 
 class Roll(private val root: File) {
@@ -33,10 +43,10 @@ class Roll(private val root: File) {
 
     fun open() {
         root.mkdirs()
-        _shots.value = root.listFiles().orEmpty().filter { File(it, "original.jpg").length() > 0 }.map { dir ->
+        _shots.value = root.listFiles().orEmpty().filter { File(it, "original.jpg").length() > 0 || File(it, "film").exists() }.map { dir ->
             // A damaged recipe costs the edits, never the photo.
             val recipe = runCatching { recipeFromJson(parse(File(dir, "recipe.json").readText())) }.getOrDefault(Recipe())
-            Shot(dir.name, dir, recipe, File(dir, "taken").takeIf { it.exists() }?.readText()?.toLongOrNull() ?: dir.lastModified(), File(dir, "thumb.webp").lastModified())
+            Shot(dir.name, dir, recipe, File(dir, "taken").takeIf { it.exists() }?.readText()?.toLongOrNull() ?: dir.lastModified(), File(dir, "thumb.webp").lastModified(), File(dir, "film").takeIf { it.exists() }?.readText(), File(dir, "star").exists(), File(dir, "motion.mp4").length() > 0)
         }.sortedByDescending { it.id }
     }
 
@@ -44,14 +54,27 @@ class Roll(private val root: File) {
     fun dir(id: String) = File(root, id).apply { mkdirs() }
 
     fun add(id: String, recipe: Recipe, takenAt: Long): Shot {
-        val shot = Shot(id, dir(id), recipe, takenAt, 0)
+        val shot = Shot(id, dir(id), recipe, takenAt, 0, hasMotion = File(dir(id), "motion.mp4").length() > 0)
         File(shot.dir, "taken").writeText(takenAt.toString()); write(shot)
         _shots.update { listOf(shot) + it }
         return shot
     }
 
+    /** Remembers a film that has just gone to the gallery. */
+    fun addFilm(uri: String, still: android.graphics.Bitmap?, takenAt: Long): Shot {
+        val id = newId(); val shot = Shot(id, dir(id), Recipe(), takenAt, System.nanoTime(), uri)
+        File(shot.dir, "taken").writeText(takenAt.toString()); File(shot.dir, "film").writeText(uri)
+        still?.let { b -> shot.thumb.outputStream().use { @Suppress("DEPRECATION") b.compress(android.graphics.Bitmap.CompressFormat.WEBP, 84, it) } }
+        _shots.update { listOf(shot) + it }; return shot
+    }
+    fun star(id: String) { val s = find(id) ?: return; val f = File(s.dir, "star"); if (s.starred) f.delete() else f.createNewFile(); replace(s.copy(starred = !s.starred)) }
+
+    /** The motion around a photo arrives a second after it does. */
+    fun moved(id: String) = find(id)?.let { replace(it.copy(hasMotion = it.motion.length() > 0)) }
+    fun saved(id: String, uri: String) { find(id)?.let { File(it.dir, "saved").appendText(uri + "\n") } }
+
     fun update(shot: Shot) { write(shot); replace(shot) }
-    fun thumbReady(id: String) = _shots.value.firstOrNull { it.id == id }?.let { replace(it.copy(thumbStamp = System.nanoTime())) }
+    fun thumbReady(id: String) = _shots.value.firstOrNull { it.id == id }?.let { replace(it.copy(thumbStamp = System.nanoTime())) } ?: Unit
     fun find(id: String) = _shots.value.firstOrNull { it.id == id }
 
     fun delete(id: String) {

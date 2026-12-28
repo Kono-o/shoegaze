@@ -5,33 +5,10 @@ uniform sampler2D u_tex1;     // first frame of a double exposure
 uniform float u_double, u_heal_n, u_weave, u_tick;
 uniform float u_heal[60];     // 12 spots: to x, y, from x, y, radius (short-side units)
 uniform mat4 u_srcMatrix;     // SurfaceTexture transform; identity for stills
-uniform vec4 u_crop;          // x, y, w, h in the upright image
-uniform float u_srcAspect;    // upright source width / height
-uniform float u_rot90, u_flip, u_straighten;
 uniform float u_l_distort, u_l_ca, u_l_soft, u_l_shake, u_l_angle;
 uniform float u_fisheye, u_swirl, u_ripple, u_reeded, u_reeds, u_squeeze;
 uniform float u_exposure, u_temp, u_tint, u_f_expand, u_flash;
 
-// Where a point of the finished frame sits in the whole, level, upright picture.
-vec2 level(vec2 uv) {
-  vec2 c = u_crop.xy + uv * u_crop.zw;
-  if (abs(u_straighten) > 1e-4) {
-    float a = radians(u_straighten), s = sin(a), k = cos(a);
-    float zoom = 1.0 / (k + abs(s) * max(u_srcAspect, 1.0 / u_srcAspect));
-    vec2 q = (c - 0.5) * vec2(u_srcAspect, 1.0);
-    q = mat2(k, s, -s, k) * q * zoom;
-    c = q / vec2(u_srcAspect, 1.0) + 0.5;
-  }
-  return c;
-}
-vec2 turned(vec2 c) {
-  if (u_flip > 0.5) c.x = 1.0 - c.x;
-  int r = int(u_rot90 + 0.5);
-  if (r == 1) c = vec2(c.y, 1.0 - c.x);
-  else if (r == 2) c = 1.0 - c;
-  else if (r == 3) c = vec2(1.0 - c.y, c.x);
-  return c;
-}
 vec3 plain(vec2 c) {
   vec2 t = turned(c);
   vec3 a = toLinear(texture(u_tex0, (u_srcMatrix * vec4(t, 0.0, 1.0)).xy).rgb);

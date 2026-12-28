@@ -9,8 +9,8 @@ import kotlin.math.sin
 /** Crop, turn and mirror as plain functions on a recipe, so they can be tested without a screen. */
 object Geometry {
     val FULL = listOf(0f, 0f, 1f, 1f)
-    const val MASKS = 4
-    const val STRIDE = 14
+    const val MASKS = 8
+    const val STRIDE = 20
 
     fun crop(r: Recipe) = r.photo["crop"] ?: FULL
     private fun scalar(r: Recipe, id: String) = r.photo[id]?.firstOrNull() ?: 0f
@@ -21,10 +21,11 @@ object Geometry {
         val step = if (scalar(r, "flip") > 0.5f) 3 else 1
         return r.copy(strokes = strokes(r) { px, py -> 1 - py to px }, photo = r.photo + mapOf(
             "rot90" to listOf(((scalar(r, "rot90").roundToInt() + step) % 4).toFloat()),
+            "lean_v" to listOf(scalar(r, "lean_h")), "lean_h" to listOf(-scalar(r, "lean_v")),
             "crop" to listOf(1f - y - h, x, h, w)) + heals(r) { px, py -> 1 - py to px } + masks(r) { m ->
+            if (m[0].roundToInt() !in 1..2) return@masks // the others have no place of their own
             val ax = m[1]; val ay = m[2]; val bx = m[3]; val by = m[4]
             m[1] = 1 - ay; m[2] = ax
-            if (m[0].roundToInt() == 3) return@masks
             if (m[0].roundToInt() == 1) { m[3] = 1 - by; m[4] = bx } else { m[3] = by; m[4] = bx }
         })
     }
@@ -33,8 +34,9 @@ object Geometry {
         val (x, y, w, h) = crop(r)
         return r.copy(strokes = strokes(r) { px, py -> 1 - px to py }, photo = r.photo + mapOf(
             "flip" to listOf(if (scalar(r, "flip") > 0.5f) 0f else 1f),
-            "straighten" to listOf(-scalar(r, "straighten")),
+            "straighten" to listOf(-scalar(r, "straighten")), "lean_h" to listOf(-scalar(r, "lean_h")),
             "crop" to listOf(1f - x - w, y, w, h)) + heals(r) { px, py -> 1 - px to py } + masks(r) { m ->
+            if (m[0].roundToInt() !in 1..2) return@masks
             m[1] = 1 - m[1]; if (m[0].roundToInt() == 1) m[3] = 1 - m[3]
         })
     }
@@ -52,16 +54,20 @@ object Geometry {
      * Healing spots are stored on the level picture, so straightening later doesn't slide them off the blemish.
      * This maps a point on screen (0 to 1 over the uncropped view) to there, exactly as develop.glsl does.
      */
-    fun level(x: Float, y: Float, degrees: Float, aspect: Float): Pair<Float, Float> {
+    fun level(sx: Float, sy: Float, degrees: Float, aspect: Float, leanV: Float = 0f, leanH: Float = 0f): Pair<Float, Float> {
+        val kx = leanH * 0.9f; val ky = leanV * 0.9f; val k0 = (1 - 0.5f * (abs(kx) + abs(ky))) / (1 + kx * (sx - 0.5f) + ky * (sy - 0.5f))
+        val x = (sx - 0.5f) * k0 + 0.5f; val y = (sy - 0.5f) * k0 + 0.5f
         val a = Math.toRadians(degrees.toDouble()); val s = sin(a).toFloat(); val k = cos(a).toFloat()
         val zoom = 1f / (k + abs(s) * maxOf(aspect, 1 / aspect)); val qx = (x - 0.5f) * aspect; val qy = y - 0.5f
         return (k * qx - s * qy) * zoom / aspect + 0.5f to (s * qx + k * qy) * zoom + 0.5f
     }
     /** And back again, for drawing handles. */
-    fun tilt(x: Float, y: Float, degrees: Float, aspect: Float): Pair<Float, Float> {
+    fun tilt(x: Float, y: Float, degrees: Float, aspect: Float, leanV: Float = 0f, leanH: Float = 0f): Pair<Float, Float> {
         val a = Math.toRadians(degrees.toDouble()); val s = sin(a).toFloat(); val k = cos(a).toFloat()
         val zoom = k + abs(s) * maxOf(aspect, 1 / aspect); val qx = (x - 0.5f) * aspect; val qy = y - 0.5f
-        return (k * qx + s * qy) * zoom / aspect + 0.5f to (-s * qx + k * qy) * zoom + 0.5f
+        val ax = (k * qx + s * qy) * zoom / aspect; val ay = (-s * qx + k * qy) * zoom
+        val kx = leanH * 0.9f; val ky = leanV * 0.9f; val back = 1 / ((1 - 0.5f * (abs(kx) + abs(ky))) - kx * ax - ky * ay)
+        return ax * back + 0.5f to ay * back + 0.5f
     }
 
     /** How much straightening enlarges the picture so its corners stay filled. */
@@ -74,10 +80,12 @@ object Geometry {
 
     /** One mask as the cropped view sees it, and back. Masks are kept on the whole picture so a new crop can't move them. */
     fun toView(m: List<Float>, c: List<Float>) = m.toMutableList().apply {
+        if (m[0] !in 0.5f..2.5f) return@apply
         this[1] = (m[1] - c[0]) / c[2]; this[2] = (m[2] - c[1]) / c[3]
         if (m[0] < 1.5f) { this[3] = (m[3] - c[0]) / c[2]; this[4] = (m[4] - c[1]) / c[3] } else { this[3] = m[3] / c[2]; this[4] = m[4] / c[3] }
     }.toList()
     fun fromView(m: List<Float>, c: List<Float>) = m.toMutableList().apply {
+        if (m[0] !in 0.5f..2.5f) return@apply
         this[1] = c[0] + m[1] * c[2]; this[2] = c[1] + m[2] * c[3]
         if (m[0] < 1.5f) { this[3] = c[0] + m[3] * c[2]; this[4] = c[1] + m[4] * c[3] } else { this[3] = m[3] * c[2]; this[4] = m[4] * c[3] }
     }.toList()

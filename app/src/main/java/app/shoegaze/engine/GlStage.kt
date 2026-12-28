@@ -1,5 +1,6 @@
 package app.shoegaze.engine
 
+import app.shoegaze.camera.Sweep
 import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.opengl.EGL14
@@ -28,6 +29,7 @@ class GlStage(private val data: EngineData, name: String, private val luts: (Str
     private var window: EGLSurface = EGL14.EGL_NO_SURFACE
     private var owner: Surface? = null
     private var film: EGLSurface = EGL14.EGL_NO_SURFACE // the video encoder, while recording
+    private var filmClock: (Long) -> Long? = { it }
     private var filmW = 0
     private var filmH = 0
     private var engine: GlEngine? = null
@@ -44,6 +46,16 @@ class GlStage(private val data: EngineData, name: String, private val luts: (Str
     @Volatile private var values: Values? = null
     /** Set to be told the live picture's histogram a few times a second. Called on the render thread. */
     @Volatile var onTones: ((FloatArray) -> Unit)? = null
+
+    /** Set to be handed a small square of the plain picture now and then, and to answer with where the people are. */
+    @Volatile private var finder: ((IntArray, (ByteArray) -> Unit) -> Unit)? = null
+    private var looking = false
+    /** A panorama in the making: shown a small copy of each frame, it says when it wants a full one. */
+    @Volatile private var sweep: Sweep? = null
+    private var plain: Values? = null
+
+    /** Shows every other frame, for when the phone is hot or saving its battery. */
+    @Volatile var resting = false
 
     init { post { start() } }
 
@@ -98,18 +110,36 @@ class GlStage(private val data: EngineData, name: String, private val luts: (Str
     /** Takes over [b] and frees it once the GPU has its own copy. */
     fun setBitmap(b: Bitmap) = post { dropCamera(); try { engine!!.setBitmap(b) } finally { b.recycle() }; hasPicture = true; draw() }
 
+    /** Where the people are in the loaded photo, [n] x [n] bytes. Null forgets them. */
+    fun setPeople(mask: ByteArray?, n: Int = People.SIZE) = post { engine!!.setPeople(mask, n); if (camera == null) draw() }
+    /** Keeps the people mask up to date with the live picture. Null stops. */
+    fun follow(f: ((IntArray, (ByteArray) -> Unit) -> Unit)?) { finder = f; if (f == null) post { engine!!.setPeople(null, 0); looking = false } }
+    /** A small square of the loaded photo before any look. */
+    suspend fun peek(n: Int): IntArray = suspendCancellableCoroutine { c -> if (!handler.post { runCatching { current(idle); engine!!.peek(n) }.fold({ c.resume(it) }, { c.resumeWithException(it) }) }) c.resumeWithException(IllegalStateException("The renderer is closed")) }
+    /** Feeds [s] until called with null. The full frames it gets have no look on them; that goes on the finished panorama. */
+    fun sweep(s: Sweep?) = post { plain = data.resolve(Recipe()); sweep = s }
+    /** Runs [work] between frames and answers with what it made. */
+    suspend fun <T> after(work: () -> T): T = suspendCancellableCoroutine { c -> if (!handler.post { runCatching(work).fold({ c.resume(it) }, { c.resumeWithException(it) }) }) c.resumeWithException(IllegalStateException("The renderer is closed")) }
+    /** The live picture as it is now, before any look. */
+    suspend fun snap(long: Int): Bitmap = export(data.resolve(Recipe()), long)
+
+    fun aids(zebra: Boolean, peak: Boolean) = post { engine!!.zebra = zebra; engine!!.peak = peak }
+
     /** First frame of a double exposure; null clears it. Takes over the bitmap. */
     fun setSecond(b: Bitmap?) = post { try { engine!!.setSecond(b) } finally { b?.recycle() }; if (camera == null) draw() }
 
-    /** Sends every live frame to [surface] too, until [stopFilm]. */
-    fun startFilm(surface: Surface, w: Int, h: Int) = post {
+    /** Sends live frames to [surface] too, until [stopFilm]. [clock] says when each belongs, or null to skip it. [live] false leaves the viewfinder as it was. */
+    fun startFilm(surface: Surface, w: Int, h: Int, live: Boolean = true, clock: (Long) -> Long? = { it }) = post {
         endFilm()
         film = EGL14.eglCreateWindowSurface(display, config, surface, intArrayOf(EGL14.EGL_NONE), 0)
         check(film != EGL14.EGL_NO_SURFACE) { "This phone can't record with looks" }
-        filmW = w; filmH = h; liveLong = minOf(maxOf(w, h), FILM_MAX); slow = 0f
+        filmW = w; filmH = h; filmClock = clock
+        if (live) { liveLong = minOf(maxOf(w, h), FILM_MAX); slow = 0f }
     }
     /** Returns once the last frame has been handed over, so the encoder can be closed. */
     suspend fun stopFilm() = suspendCancellableCoroutine { c -> if (!handler.post { runCatching { endFilm() }; c.resume(Unit) }) c.resume(Unit) }
+    /** The same without waiting: [then] runs once the surface is free. */
+    fun dropFilm(then: () -> Unit) { if (!handler.post { runCatching { endFilm() }; then() }) then() }
     private fun endFilm() {
         if (film == EGL14.EGL_NO_SURFACE) return
         current(idle); EGL14.eglDestroySurface(display, film); film = EGL14.EGL_NO_SURFACE; liveLong = minOf(liveLong, LIVE_MAX)
@@ -146,17 +176,23 @@ class GlStage(private val data: EngineData, name: String, private val luts: (Str
 
     private fun draw() {
         val v = values ?: return
+        if (resting && camera != null && film == EGL14.EGL_NO_SURFACE && frames % 2 == 1) return
         val e = engine ?: return
         val seen = window != EGL14.EGL_NO_SURFACE && viewW > 0; val filming = film != EGL14.EGL_NO_SURFACE && camera != null
         if (!hasPicture || !(seen || filming)) return
+        // Before the picture is drawn, because drawing another one reuses its textures.
+        val sw = sweep
+        if (camera != null && sw != null && sw.wants(e.peek(Sweep.N))) { val b = e.read(e.render(plain!!, STILL_MAX)); current(idle); sw.add(b) }
         current(if (seen) window else film)
         val long = if (camera != null) liveLong else STILL_MAX
         val t = e.render(v, long, if (camera != null) frames % 997 else 0)
+        val find = finder
+        if (camera != null && find != null && !looking) { looking = true; find(e.peek(People.SIZE)) { m -> post { if (finder != null) e.setPeople(m, People.SIZE); looking = false } } }
         if (camera != null && frames % 8 == 0) onTones?.invoke(e.tones(t))
-        if (seen) { e.present(t, viewW, viewH, fill, clear); EGL14.eglSwapBuffers(display, window) }
+        if (seen) { e.present(t, viewW, viewH, fill, clear, aids = camera != null); EGL14.eglSwapBuffers(display, window) }
         if (filming) {
-            current(film); e.present(t, filmW, filmH, true, BLACK)
-            EGLExt.eglPresentationTimeANDROID(display, film, System.nanoTime()); EGL14.eglSwapBuffers(display, film)
+            val at = filmClock(System.nanoTime())
+            if (at != null) { current(film); e.present(t, filmW, filmH, true, BLACK); EGLExt.eglPresentationTimeANDROID(display, film, at); EGL14.eglSwapBuffers(display, film) }
         }
     }
 
@@ -182,5 +218,5 @@ class GlStage(private val data: EngineData, name: String, private val luts: (Str
         thread.quitSafely()
     }
 
-    private companion object { const val LIVE_MAX = 1280; const val FILM_MAX = 1440; const val LIVE_MIN = 560; const val STILL_MAX = 1600; val BLACK = floatArrayOf(0f, 0f, 0f) }
+    private companion object { const val LIVE_MAX = 1280; const val FILM_MAX = 1920; const val LIVE_MIN = 560; const val STILL_MAX = 1600; val BLACK = floatArrayOf(0f, 0f, 0f) }
 }

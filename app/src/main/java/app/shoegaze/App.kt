@@ -61,9 +61,16 @@ import androidx.activity.result.contract.ActivityResultContracts.StartActivityFo
 import androidx.core.net.toUri
 import androidx.lifecycle.LifecycleOwner
 import app.shoegaze.camera.Pro
+import app.shoegaze.camera.FilmPlan
+import app.shoegaze.camera.Mode
+import app.shoegaze.camera.Moment
 import app.shoegaze.camera.Reel
+import app.shoegaze.camera.Shape
+import app.shoegaze.camera.Sweep
+import app.shoegaze.camera.VideoSize
 import app.shoegaze.camera.Setup
 import app.shoegaze.camera.uprightDegrees
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -79,11 +86,16 @@ class ShoegazeApp : Application() {
     val looks by lazy { LookBook(File(filesDir, "looks.json")).also { it.open() } }
     val luts by lazy { LutBox(File(filesDir, "luts")).also { it.open() } }
     val prefs: SharedPreferences by lazy { getSharedPreferences("camera", Context.MODE_PRIVATE) }
-    val darkroom by lazy { Darkroom(this, data, roll, luts) { Settings.from(prefs).place } }
+    val darkroom by lazy { Darkroom(this, data, roll, luts, { people }) { Settings.from(prefs).place } }
+    /** Finds people in pictures. Reading it in takes a moment, so only when something first asks. */
+    val people by lazy { People(assets.open("people.bin")) }
     val updater by lazy { Updater(this, prefs) }
 }
 
-sealed interface Place { data object Camera : Place; data object Photos : Place; data object Settings : Place; data class Editing(val id: String) : Place }
+sealed interface Place { data object Camera : Place; data object Photos : Place; data object Settings : Place; data class Viewing(val id: String) : Place; data class Editing(val id: String) : Place }
+
+/** Another app wants one photo or film. [to] is where it wants it, if it said. */
+data class Order(val film: Boolean, val to: Uri?, val longest: Long = 0, val small: Boolean = false)
 
 class AppModel(app: Application) : AndroidViewModel(app) {
     private val sg = app as ShoegazeApp
@@ -94,7 +106,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var place by mutableStateOf<Place>(Place.Camera)
     var cam by mutableStateOf(CameraState(
         recipe = prefs.getString("recipe", null)?.let { runCatching { recipeFromJson(parseRecipe(it)) }.getOrNull() } ?: Recipe(look = "shoegaze"),
-        shape = Shape.entries.firstOrNull { it.name == prefs.getString("shape", null) } ?: Shape.Classic, settings = Settings.from(prefs),
+        lapse = prefs.getInt("lapse", 30), depth = prefs.getFloat("depth", 0.5f), shape = Shape.entries.firstOrNull { it.name == prefs.getString("shape", null) } ?: Shape.Classic, settings = Settings.from(prefs),
         permitted = allowed(Manifest.permission.CAMERA)))
         private set
     var edit by mutableStateOf<Edit?>(null)
@@ -109,6 +121,17 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private var bursting = false
     private var clock: Job? = null
     private var foundOff: Job? = null
+    /** Set while another app is waiting for a picture, and the picture once there is one to agree to. */
+    var order by mutableStateOf<Order?>(null)
+    var offered by mutableStateOf<Shot?>(null)
+    var onFilled: (Uri?, Bitmap?) -> Unit = { _, _ -> }
+    /** Opened over the lock screen: only what was taken since then can be seen. */
+    var lockedSince by mutableStateOf<Long?>(null)
+    var pile by mutableStateOf(Pile.All)
+    /** The photo last looked at, for coming back to. */
+    var seen: String? = null
+    var picking by mutableStateOf(false)
+    private var sweep: Sweep? = null
     /** Decides where leaks and dust land. The photo reuses the one on screen, so it matches. */
     private var seed = newSeed()
     /** First half of a double exposure, turned the way the viewfinder is. */
@@ -116,11 +139,15 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     val stage = GlStage(data, "view", luts::load) { say(it.message ?: "The film engine stopped") }
     val rig = CameraRig(app, stage)
-    private val reel = Reel(app, stage)
+    private val reel = Reel(app, stage).also { r -> r.onFull = { viewModelScope.launch { stopFilm() } } }
+    private val moment = Moment(stage)
+    private val scout by lazy { java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "people").apply { priority = Thread.NORM_PRIORITY - 1 } } }
     private val sounds by lazy { MediaActionSound().apply { load(MediaActionSound.SHUTTER_CLICK); load(MediaActionSound.START_VIDEO_RECORDING); load(MediaActionSound.STOP_VIDEO_RECORDING) } }
 
     init {
         stage.show(liveValues()); listen()
+        rig.onTrouble = { t -> if (cam.trouble != t) cam = cam.copy(trouble = t) }
+        rig.onFrame = { stage.show(liveValues()) }
         rig.onCode = { t -> viewModelScope.launch { found(t) } }
         if (cam.settings.updates && !BuildConfig.DEBUG) updater.check(asked = false)
     }
@@ -131,38 +158,64 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun permitted(ok: Boolean) { cam = cam.copy(permitted = ok) }
 
     /** What the camera has to be opened for. A change here reopens it. */
-    val setup get() = Setup(cam.front, cam.video, cam.night, cam.settings.raw, cam.settings.codes)
+    val setup get() = cam.settings.let { g -> val film = cam.mode.films; Setup(cam.front, cam.mode, g.raw && !film, g.codes && !film && order == null, g.phone && !film, if (film) g.fps else 30, if (film) g.size else VideoSize.Full, g.steady || !film, film && cam.shape.aspect < 0.7f) }
 
     /** Every change the camera screen makes comes through here, and whatever it touches follows. */
     fun setCamera(next: CameraState) {
         val old = cam; var s = next
         if (s.front != old.front) s = s.copy(zoom = 1f, brightness = 0f, pro = Pro(), flash = Flash.Off)
-        if (s.video != old.video) s = s.copy(flash = Flash.Off, twice = Twice.Off, pro = s.pro.copy(shutter = null))
+        if (s.mode != old.mode) s = s.copy(flash = Flash.Off, twice = Twice.Off, brightness = 0f, pro = Pro(), zoom = 1f)
+        if (!s.can.allows(s.mode, s.front)) s = s.copy(mode = Mode.Photo)
         cam = s
         if (s.twice != old.twice && s.twice != Twice.Second) { half.delete(); stage.setSecond(null) }
-        if (s.recipe != old.recipe || s.shape != old.shape || s.twice != old.twice) { stage.show(liveValues()); prefs.edit { putString("recipe", s.recipe.toJson().toString()); putString("shape", s.shape.name) } }
+        if (s.recipe != old.recipe || s.framed != old.framed || s.twice != old.twice || s.mode != old.mode || s.depth != old.depth) stage.show(liveValues())
+        if (s.recipe != old.recipe || s.shape != old.shape || s.depth != old.depth || s.lapse != old.lapse) prefs.edit { putString("recipe", s.recipe.toJson().toString()); putString("shape", s.shape.name); putFloat("depth", s.depth); putInt("lapse", s.lapse) }
         if (s.brightness != old.brightness) rig.exposure(s.brightness)
         if (s.pro != old.pro) rig.tune(s.pro)
         if ((s.flash == Flash.Torch) != (old.flash == Flash.Torch)) rig.light(s.flash == Flash.Torch)
         if (s.settings != old.settings) { s.settings.store(prefs); listen(); if (s.settings.place != old.settings.place) rig.locate(s.settings.place) }
+        if (place == Place.Camera && (s.mode != old.mode || s.shape != old.shape || s.settings.motion != old.settings.motion)) attend()
     }
-    private fun listen() { stage.onTones = if (cam.settings.tones) { t -> meters.tones = t } else null }
+    private fun listen() { stage.onTones = if (cam.settings.tones) { t -> meters.tones = t } else null; stage.aids(cam.settings.zebra, cam.settings.peak) }
+
+    private val moving get() = cam.settings.motion && cam.mode == Mode.Photo && order == null
+    private var held: FloatArray? = null
+    /** Starts and stops the helpers that run beside the live picture. Each costs battery, so only while it's needed. */
+    private fun attend() {
+        if (moving) moment.start(cam.shape.aspect) else moment.stop()
+        stage.follow(if (cam.mode != Mode.Portrait) null else { px, tell -> scout.execute {
+            val now = runCatching { sg.people.find(px) }.getOrNull() ?: return@execute; val was = held
+            // Leaning on the last answer keeps the edge from flickering.
+            if (was != null) for (i in now.indices) now[i] = now[i] * 0.6f + was[i] * 0.4f
+            held = now; tell(bytes(now))
+        } })
+    }
+    fun closeCamera() { if (cam.sweeping) endSweep(keep = false); stopFilm(); moment.stop(); stage.follow(null); held = null; rig.stop() }
+
+    /** Slows the viewfinder down when the phone is hot or saving its battery. Photos are unaffected. */
+    fun rest() {
+        val p = getApplication<Application>().getSystemService(android.os.PowerManager::class.java)
+        stage.resting = p.isPowerSaveMode || Build.VERSION.SDK_INT >= 29 && p.currentThermalStatus >= android.os.PowerManager.THERMAL_STATUS_MODERATE
+    }
 
     suspend fun openCamera(owner: LifecycleOwner) {
         stage.setSecond(if (cam.twice == Twice.Second) withContext(Dispatchers.IO) { runCatching { Photos.decode(half, 1600) }.getOrNull() } else null)
         stage.show(liveValues())
         val can = rig.start(owner, setup)
-        cam = cam.copy(can = can).let { if (it.flash in it.flashes) it else it.copy(flash = Flash.Off) }
+        cam = cam.copy(can = can).let { if (it.flash in it.flashes) it else it.copy(flash = Flash.Off) }.let { if (can.allows(it.mode, it.front)) it else it.copy(mode = Mode.Photo) }
         rig.exposure(cam.brightness); rig.tune(cam.pro); if (cam.zoom != 1f) zoom(cam.zoom); if (cam.flash == Flash.Torch) rig.light(true)
         if (cam.settings.place) rig.locate(allowed(Manifest.permission.ACCESS_COARSE_LOCATION))
+        attend()
     }
     fun zoom(to: Float) { cam = cam.copy(zoom = rig.zoomTo(to)) }
 
     /** The LCD shows the picture inside the frame. Paper borders appear on the finished photo. */
     fun liveValues(): Values {
-        val c = Photos.cropFor(cam.shape.aspect, 3, 4)
-        return data.resolve(cam.recipe.forPhoto(System.currentTimeMillis(), seed = seed)).with("crop", *c.toFloatArray()).with("frame", 0f).with("double", if (cam.twice == Twice.Second) 1f else 0f)
+        val (w, h) = rig.frame; val c = Photos.cropFor(cam.framed.aspect, w, h)
+        return data.resolve(asked(cam.recipe).forPhoto(System.currentTimeMillis(), seed = seed)).with("crop", *c.toFloatArray()).with("frame", 0f).with("double", if (cam.twice == Twice.Second) 1f else 0f)
     }
+    /** The look with what the mode adds to it. */
+    private fun asked(r: Recipe) = if (cam.mode != Mode.Portrait) r else r.with(data.byId.getValue("blur"), listOf(cam.depth)).with(data.byId.getValue("blur_shape"), listOf(3f))
 
     /** A random look, nudged a little, so it's never quite one from the shelf. */
     fun surprise() {
@@ -179,29 +232,35 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     /** The shutter button, the volume keys and the timer all end up here. */
     fun shoot() {
         if (cam.recording) { stopFilm(); return }
+        if (cam.sweeping) { endSweep(); return }
+        if (offered != null) return
         if (countdown?.isActive == true) { if (cam.counting > 0) { countdown?.cancel(); cam = cam.copy(counting = 0) }; return }
         countdown = viewModelScope.launch {
             for (n in cam.timer downTo 1) { cam = cam.copy(counting = n); delay(1000) }
             cam = cam.copy(counting = 0)
-            if (cam.video) film() else expose()
+            if (cam.mode.films) film() else if (cam.mode == Mode.Pano) startSweep() else expose()
         }
     }
     /** Holding the shutter keeps taking photos until it's let go. */
     fun burst(on: Boolean) {
         bursting = on
-        if (on && countdown?.isActive != true) countdown = viewModelScope.launch { var n = 0; while (bursting && n++ < BURST) if (!expose()) break }
+        if (on && countdown?.isActive != true) countdown = viewModelScope.launch { var n = 0; while (bursting && n++ < BURST) { cam = cam.copy(bursting = n); if (!expose(burst = true)) break }; cam = cam.copy(bursting = 0) }
     }
 
-    private suspend fun expose(): Boolean {
-        val s = cam; val held = rotation; val mark = seed; val glow = s.front && !s.can.light && s.flash == Flash.On
+    private fun full(): Boolean = (getApplication<Application>().filesDir.usableSpace < 80_000_000L).also { if (it) say("Your phone is out of space. Delete something, then try again.") }
+
+    private suspend fun expose(burst: Boolean = false): Boolean {
+        if (full()) return false
+        val s = cam; val held = rotation; val mark = seed; val glow = s.front && !s.can.light && s.flash == Flash.On; val wanted = order
         val id = roll.newId(); val dir = roll.dir(id); val dng = File(getApplication<Application>().cacheDir, "$id.dng")
         try {
             if (glow) { cam = cam.copy(glow = true); delay(450) } // long enough for the camera to settle on the new light
-            sound(MediaActionSound.SHUTTER_CLICK); if (!glow) cam = cam.copy(shooting = true)
+            sound(MediaActionSound.SHUTTER_CLICK); if (!glow && !burst) cam = cam.copy(shooting = true)
             val file = File(dir, "original.jpg")
+            val moved = if (moving && !burst && s.twice == Twice.Off) viewModelScope.async { moment.keep(File(dir, "motion.mp4"), uprightDegrees(held)) } else null
             coroutineScope {
-                val blink = launch { delay(110); cam = cam.copy(shooting = false) }
-                rig.take(file, if (glow) Flash.Off else s.flash, held, s.settings.mirror, dng.takeIf { s.settings.raw }); blink.join()
+                val blink = launch { delay(90); cam = cam.copy(shooting = false) }
+                rig.take(file, if (glow) Flash.Off else s.flash, held, s.settings.mirror, dng.takeIf { s.settings.raw && s.mode == Mode.Photo && wanted == null }); blink.join()
             }
             if (s.twice == Twice.First) {
                 withContext(Dispatchers.IO) {
@@ -215,30 +274,87 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             val shot = withContext(Dispatchers.IO) {
                 if (both) { val h = Photos.decode(half, 2048); val t = Photos.turned(h, uprightDegrees(held)); File(dir, "second.jpg").outputStream().use { t.compress(Bitmap.CompressFormat.JPEG, 95, it) }; t.recycle(); h.recycle() }
                 if (dng.length() > 0) runCatching { Photos.publish(getApplication(), dng, Photos.nameFor("dng"), "image/x-adobe-dng") }.onFailure { say(it.message ?: "The RAW file couldn't be saved") }
-                roll.add(id, s.recipe.forPhoto(now, cropOf(file, s.shape.aspect), mark).let { if (both) it.copy(photo = it.photo + ("double" to listOf(1f))) else it }, now)
+                roll.add(id, asked(s.recipe).forPhoto(now, cropOf(file, s.shape.aspect), mark).let { if (both) it.copy(photo = it.photo + ("double" to listOf(1f))) else it }, now)
             }
             if (both) { half.delete(); stage.setSecond(null); cam = cam.copy(twice = Twice.First) }
             seed = newSeed(); if (place == Place.Camera) stage.show(liveValues())
-            darkroom.develop(shot, toGallery = true); return true
+            if (wanted != null) { offered = shot; darkroom.develop(shot, toGallery = false); return true }
+            if (moved == null) darkroom.develop(shot, toGallery = true)
+            else viewModelScope.launch { // the gallery copy waits for the half second after the photo
+                val at = runCatching { moved.await() }.getOrNull(); if (at != null) { withContext(Dispatchers.IO) { File(dir, "motion.at").writeText("$at") }; roll.moved(id) } else shot.motion.delete()
+                roll.find(id)?.let { darkroom.develop(it, toGallery = true) }
+            }
+            return true
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { dir.deleteRecursively(); say(e.message ?: "The camera didn't take that photo. Try again."); return false }
         finally { dng.delete(); cam = cam.copy(shooting = false, glow = false) }
     }
 
-    private fun film() {
-        val (w, h) = Reel.sizeFor(cam.shape.aspect); sound(MediaActionSound.START_VIDEO_RECORDING)
-        try { reel.start(w, h, uprightDegrees(rotation), allowed(Manifest.permission.RECORD_AUDIO)) } catch (e: IllegalStateException) { say(e.message!!); return }
-        cam = cam.copy(recording = true); meters.seconds = 0
-        clock = viewModelScope.launch { val t = SystemClock.elapsedRealtime(); while (true) { delay(250); meters.seconds = ((SystemClock.elapsedRealtime() - t) / 1000).toInt() } }
+    /** Hands the photo over to the app that asked, or throws it away for another go. */
+    fun settle(use: Boolean) {
+        val s = offered ?: return; val o = order
+        if (!use || o == null) { offered = null; roll.delete(s.id); return }
+        viewModelScope.launch {
+            saving = true
+            try {
+                if (o.to != null) { darkroom.export(s, o.to); onFilled(o.to, null) } else onFilled(null, darkroom.picture(s, 512))
+                offered = null; roll.delete(s.id)
+            } catch (e: Exception) { say(e.message ?: "The other app didn't take the photo") } finally { saving = false }
+        }
     }
+
+    private fun film() {
+        if (full()) return
+        val g = cam.settings; val slow = cam.mode == Mode.Slow; val o = order; moment.stop(); val short = if (slow) minOf(g.size.short, 1080) else g.size.short
+        val plan = FilmPlan(cam.shape.aspect, if (o?.small == true) 720 else short, if (cam.mode == Mode.Video) g.fps else 30, uprightDegrees(rotation), allowed(Manifest.permission.RECORD_AUDIO),
+            if (slow) cam.can.slow / 30f else 1f, if (cam.mode == Mode.Lapse) cam.lapse else 1, g.small, o?.longest ?: 0)
+        sound(MediaActionSound.START_VIDEO_RECORDING)
+        try { reel.start(plan) } catch (e: IllegalStateException) { say(e.message!!); return }
+        cam = cam.copy(recording = true, paused = false); meters.seconds = 0f
+        clock = viewModelScope.launch { while (true) { delay(200); meters.seconds = reel.seconds } }
+    }
+    fun pauseFilm() { if (cam.recording) { val p = !cam.paused; reel.pause(p); cam = cam.copy(paused = p) } }
     fun stopFilm() {
         if (!cam.recording) return
-        clock?.cancel(); cam = cam.copy(recording = false)
-        viewModelScope.launch {
+        clock?.cancel(); cam = cam.copy(recording = false, paused = false); val held = rotation; val o = order
+        // Not tied to this screen: leaving the app shouldn't lose what was just filmed.
+        darkroom.scope.launch(Dispatchers.Main) {
             try {
-                val uri = reel.stop(); sound(MediaActionSound.STOP_VIDEO_RECORDING)
-                notice.value = if (uri == null) Note("That was too short to save") else Note("Video saved", "Watch") { view(uri, "video/mp4") }
-            } catch (e: Exception) { say(e.message ?: "That video couldn't be saved") }
+                val still = runCatching { stage.export(liveValues(), 480).let { b -> Photos.turned(b, uprightDegrees(held)) } }.getOrNull()
+                val uri = reel.stop(o?.to); sound(MediaActionSound.STOP_VIDEO_RECORDING)
+                if (uri == null) { say("That was too short to save"); return@launch }
+                if (o != null) { onFilled(uri, null); return@launch }
+                withContext(Dispatchers.IO) { roll.addFilm(uri.toString(), still, System.currentTimeMillis()) }
+            } catch (e: Exception) { say(e.message ?: "That video couldn't be saved") } finally { if (place == Place.Camera && cam.mode == Mode.Photo) attend() }
+        }
+    }
+    /** A photo from the middle of a film. It's the live picture, so it's as big as the film is. */
+    fun snap() {
+        if (!cam.recording) return; val held = rotation; val s = cam
+        viewModelScope.launch {
+            runCatching { keepLive(Photos.turned(stage.snap(1920), uprightDegrees(held)), s.shape.aspect, s.recipe) }.onFailure { say("That photo couldn't be saved") }
+        }
+    }
+    private suspend fun keepLive(b: Bitmap, aspect: Float?, r: Recipe) {
+        val shot = withContext(Dispatchers.IO) {
+            val id = roll.newId(); val f = File(roll.dir(id), "original.jpg"); f.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 96, it) }; val now = System.currentTimeMillis()
+            roll.add(id, r.forPhoto(now, aspect?.let { Photos.cropFor(it, b.width, b.height) }), now).also { b.recycle() }
+        }
+        darkroom.develop(shot, toGallery = true)
+    }
+
+    private fun startSweep() {
+        if (full()) return
+        val sw = Sweep(); sweep = sw; rig.hold(true); sound(MediaActionSound.START_VIDEO_RECORDING); meters.swept = 0f; meters.hint = Sweep.Hint.Start; cam = cam.copy(sweeping = true); stage.sweep(sw)
+        clock = viewModelScope.launch { while (true) { delay(80); meters.swept = sw.done; meters.hint = sw.hint; if (sw.hint == Sweep.Hint.Full) { endSweep(); break } } }
+    }
+    private fun endSweep(keep: Boolean = true) {
+        val sw = sweep ?: return; sweep = null; stage.sweep(null); rig.hold(false); cam = cam.copy(sweeping = false); clock?.cancel(); val r = cam.recipe
+        viewModelScope.launch {
+            sound(MediaActionSound.STOP_VIDEO_RECORDING)
+            // Through the render thread, so a frame still being laid is finished first.
+            val wide = stage.after { sw.finish() }
+            if (!keep) wide?.recycle() else if (wide == null) say("Turn the phone while it's taking a panorama") else runCatching { keepLive(wide, null, r) }.onFailure { say(it.message ?: "That panorama couldn't be saved") }
         }
     }
     fun view(uri: Uri, type: String?) {
@@ -274,9 +390,14 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         runCatching {
             val second = withContext(Dispatchers.IO) { if (s.second.exists()) runCatching { Photos.decode(s.second, 1600) }.getOrNull() else null }
             val (bmp, e) = withContext(Dispatchers.IO) { Photos.decode(s.original, 2048).let { it to Edit(data, s.recipe, it.width.toFloat() / it.height, autoCorrect(Photos.samples(it)), Patch.of(it)) } }
-            edit = e; stage.setSecond(second)
+            edit = e; stage.setPeople(null); stage.setSecond(second)
             stage.show(data.resolve(s.recipe)); stage.setBitmap(bmp); place = Place.Editing(s.id)
         }.onFailure { say(it.message ?: "That photo couldn't be opened") }
+    }
+    /** Works out where the people are, once something in the open photo depends on it. */
+    suspend fun meet() {
+        val s = roll.find((place as? Place.Editing)?.id ?: return) ?: return
+        runCatching { withContext(Dispatchers.IO) { darkroom.peopleIn(s) } }.onSuccess { stage.setPeople(it) }.onFailure { say("People couldn't be found in this photo") }
     }
 
     /** Edits are kept on their own; saving is only about the copy in the gallery. */
@@ -287,10 +408,22 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
     fun close() {
         val changed = edit?.let { it.recipe != it.started } == true
-        keep()?.let { if (changed) darkroom.develop(it, toGallery = false) }
-        edit = null; post = null; place = Place.Photos; stage.blank(); stage.setSecond(null)
+        val s = keep(); if (s != null && changed) darkroom.develop(s, toGallery = false)
+        edit = null; post = null; place = s?.let { Place.Viewing(it.id) } ?: Place.Photos; stage.blank(); stage.setSecond(null); stage.setPeople(null)
     }
-    fun pause() { if (edit != null) keep(); stopFilm(); bursting = false }
+    fun pause() { if (edit != null) keep(); stopFilm(); if (cam.sweeping) endSweep(); bursting = false }
+
+    /** Takes them out of the phone's gallery as well, because that's what deleting a photo means. */
+    fun delete(ids: Set<String>) = viewModelScope.launch {
+        val r = getApplication<Application>().contentResolver
+        for (id in ids) roll.find(id)?.let { s -> withContext(Dispatchers.IO) { for (u in s.copies + listOfNotNull(s.film)) runCatching { r.delete(u.toUri(), null, null) }; roll.delete(id) } }
+    }
+    /** Gallery addresses to hand to other apps. A photo edited since it was last saved is saved again first. */
+    fun lend(ids: Set<String>, then: (List<Uri>) -> Unit) = viewModelScope.launch {
+        saving = true
+        try { then(ids.mapNotNull(roll::find).map { s -> s.film?.toUri() ?: s.copies.lastOrNull()?.takeIf { File(s.dir, "saved").lastModified() >= File(s.dir, "recipe.json").lastModified() }?.toUri() ?: darkroom.export(s) }) }
+        catch (e: Exception) { say(e.message ?: "That couldn't be shared") } finally { saving = false }
+    }
     fun save(then: (Uri) -> Unit = { say("Saved to your gallery") }) {
         val s = keep() ?: return
         viewModelScope.launch { saving = true; try { then(darkroom.export(s)) } catch (e: Exception) { say(e.message ?: "That photo couldn't be saved") } finally { saving = false } }
@@ -312,12 +445,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
     fun saveAll(ids: Set<String>) = viewModelScope.launch {
         var n = 0
-        for (id in ids) roll.find(id)?.let { s -> runCatching { darkroom.export(s) }.onSuccess { n++ } }
+        for (id in ids) roll.find(id)?.takeIf { it.film == null }?.let { s -> runCatching { darkroom.export(s) }.onSuccess { n++ } }
         say(if (n == ids.size) "Saved $n to your gallery" else "Saved $n of ${ids.size}. Check there's free space and try the rest again.")
     }
     fun paste(ids: Set<String>) {
         val c = copied ?: return
-        for (id in ids) roll.find(id)?.let { s ->
+        for (id in ids) roll.find(id)?.takeIf { it.film == null }?.let { s ->
             // Crop, masks, retouching and the date belong to the photo, so they stay as they were.
             val n = s.copy(recipe = c.copy(photo = s.recipe.photo, strokes = s.recipe.strokes)); roll.update(n); darkroom.develop(n, toGallery = false)
         }
@@ -341,154 +474,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             }
         }.onSuccess { l -> edit?.let { it.step(it.recipe.copy(lut = l.id)) } }.onFailure { say(it.message ?: "That LUT couldn't be opened") }
     }
-    override fun onCleared() { stage.close() }
+    override fun onCleared() { moment.close(); stage.close(); runCatching { scout.shutdown() } }
     private companion object { const val BURST = 20 }
 }
 
 private fun parseRecipe(s: String) = kotlinx.serialization.json.Json.parseToJsonElement(s) as kotlinx.serialization.json.JsonObject
-
-class MainActivity : ComponentActivity() {
-    private val model by viewModels<AppModel>()
-    private lateinit var tilt: OrientationEventListener
-    private val sensors by lazy { getSystemService(SensorManager::class.java) }
-    private val gravity = object : SensorEventListener {
-        var x = 0f; var y = 9.8f
-        override fun onSensorChanged(e: SensorEvent) {
-            x = x * 0.85f + e.values[0] * 0.15f; y = y * 0.85f + e.values[1] * 0.15f
-            // Lying flat there is no telling which way is up, so the line stays where it was.
-            if (x * x + y * y > 4f) model.meters.tilt = Math.toDegrees(kotlin.math.atan2(-x, y).toDouble()).toFloat()
-        }
-        override fun onAccuracyChanged(s: Sensor?, a: Int) {}
-    }
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        tilt = object : OrientationEventListener(this) {
-            override fun onOrientationChanged(d: Int) {
-                if (d == ORIENTATION_UNKNOWN) return
-                model.rotation = when (d) { in 45 until 135 -> Surface.ROTATION_270; in 135 until 225 -> Surface.ROTATION_180; in 225 until 315 -> Surface.ROTATION_90; else -> Surface.ROTATION_0 }
-            }
-        }
-        if (savedInstanceState == null) shared(intent)
-        setContent { ShoegazeTheme { Root(model) } }
-    }
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); shared(intent) }
-    private fun shared(i: Intent?) {
-        if (i?.action != Intent.ACTION_SEND) return
-        val u = if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else @Suppress("DEPRECATION") i.getParcelableExtra(Intent.EXTRA_STREAM)
-        if (u != null) {
-            if (model.edit != null) model.close() else model.place = Place.Photos // lets go of the camera first
-            model.import(listOf(u))
-        }
-    }
-    override fun onStart() {
-        super.onStart(); tilt.enable()
-        (sensors.getDefaultSensor(Sensor.TYPE_GRAVITY) ?: sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER))?.let { sensors.registerListener(gravity, it, SensorManager.SENSOR_DELAY_UI) }
-    }
-    override fun onStop() { super.onStop(); tilt.disable(); sensors.unregisterListener(gravity); model.pause() }
-    override fun onKeyDown(code: Int, e: KeyEvent): Boolean {
-        val shutter = code == KeyEvent.KEYCODE_CAMERA || (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) && model.cam.settings.volumeKeys
-        if (!shutter || model.place != Place.Camera || !model.cam.permitted) return super.onKeyDown(code, e)
-        if (e.repeatCount == 0) model.shoot()
-        return true
-    }
-    override fun onKeyUp(code: Int, e: KeyEvent) = if ((code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) && model.cam.settings.volumeKeys && model.place == Place.Camera) true else super.onKeyUp(code, e)
-}
-
-@Composable
-private fun Root(m: AppModel) {
-    val shots by m.roll.shots.collectAsStateWithLifecycle(); val mine by m.book.mine.collectAsStateWithLifecycle(); val stars by m.book.stars.collectAsStateWithLifecycle()
-    val busy by m.darkroom.busy.collectAsStateWithLifecycle(); val trouble by m.darkroom.errors.collectAsStateWithLifecycle()
-    val notice by m.notice.collectAsStateWithLifecycle()
-    val looks = remember(mine) { m.data.looks + mine }
-    val view = LocalView.current; val ctx = view.context; val body = LocalBody.current
-    val clipboard = remember { ctx.getSystemService(ClipboardManager::class.java) }
-    LaunchedEffect(trouble) { trouble?.let { m.say(it); m.darkroom.errors.value = null } }
-    LaunchedEffect(notice) { if (notice != null) { delay(if (notice?.key != null) 6000 else 3200); m.notice.value = null } }
-    val pick = rememberLauncherForActivityResult(PickMultipleVisualMedia(50)) { if (it.isNotEmpty()) m.import(it) }
-    val pickLut = rememberLauncherForActivityResult(OpenMultipleDocuments()) { if (it.isNotEmpty()) m.addLuts(it) }
-    val luts by m.luts.all.collectAsStateWithLifecycle()
-    val write = rememberLauncherForActivityResult(RequestPermission()) { ok -> if (!ok) m.say("Allow storage so photos can reach your gallery") }
-    val askCamera = rememberLauncherForActivityResult(RequestPermission()) { ok ->
-        m.permitted(ok)
-        if (!ok) m.say("Turn the camera on for Shoegaze in your phone's settings")
-        else if (Build.VERSION.SDK_INT < 29) write.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-    }
-    val askSound = rememberLauncherForActivityResult(RequestPermission()) { ok -> if (!ok) m.say("Videos will have no sound until you allow the microphone") }
-    val askPlace = rememberLauncherForActivityResult(RequestMultiplePermissions()) { got -> if (got.values.any { it }) m.setCamera(m.cam.copy(settings = m.cam.settings.copy(place = true))) else m.say("Allow location for Shoegaze in your phone's settings first") }
-    fun share(i: Intent, title: String) = ctx.startActivity(Intent.createChooser(i, title))
-    fun send(uris: List<Uri>, to: String? = null) {
-        val i = (if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0]) else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris)))
-            .setType("image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        // Sharing sheets only pass on permission for things named in the clip as well.
-        i.clipData = ClipData.newRawUri(null, uris[0]).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
-        if (to == null) share(i, "Share photo") else runCatching { ctx.startActivity(i.setPackage(to)) }.onFailure { m.say("Instagram didn't open. Try Share instead.") }
-    }
-    val update by m.updater.step.collectAsStateWithLifecycle()
-    val allowInstall = rememberLauncherForActivityResult(StartActivityForResult()) { (m.updater.step.value as? UpdateStep.NeedsPermission)?.let { s -> if (ctx.packageManager.canRequestPackageInstalls()) m.updater.install(s.release) } }
-
-    Box(Modifier.fillMaxSize()) {
-        when (val p = m.place) {
-            Place.Camera -> {
-                val owner = LocalLifecycleOwner.current
-                LaunchedEffect(m.cam.permitted, m.setup) {
-                    if (m.cam.permitted) runCatching { m.openCamera(owner) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; m.say(it.message ?: "The camera didn't start") }
-                }
-                val window = (ctx as? ComponentActivity)?.window
-                DisposableEffect(Unit) {
-                    window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); m.stopFilm(); m.rig.stop() }
-                }
-                LaunchedEffect(m.cam.glow) { window?.attributes = window.attributes.apply { screenBrightness = if (m.cam.glow) 1f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE } }
-                LaunchedEffect(Unit) { while (true) { m.meters.iso = m.rig.iso; m.meters.shutter = m.rig.shutter; delay(400) } }
-                BackHandler(m.cam.recording) { m.stopFilm() }
-                val last = shots.firstOrNull()
-                CameraScreen(m.data, looks, m.cam.copy(last = last, developing = last?.id in busy), CameraActions(
-                    set = { s ->
-                        if (s.video && !m.cam.video && !m.allowed(Manifest.permission.RECORD_AUDIO)) askSound.launch(Manifest.permission.RECORD_AUDIO)
-                        m.setCamera(s)
-                    },
-                    shoot = { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); m.shoot() }, burst = { if (it) view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); m.burst(it) },
-                    roll = { m.place = Place.Photos }, focus = m.rig::focus, zoom = m::zoom, allow = { askCamera.launch(Manifest.permission.CAMERA) },
-                    settings = { m.place = Place.Settings }, code = m::useCode, surprise = m::surprise,
-                    star = { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); m.book.star(it.id) },
-                ), m.meters, stars) { StageView(m.stage, it, fill = true, clear = Color.Black) }
-            }
-            Place.Settings -> {
-                BackHandler { m.place = Place.Camera }
-                SettingsScreen(m.cam.settings, BuildConfig.VERSION_NAME, m.cam.can.raw, SettingsActions(back = { m.place = Place.Camera },
-                    set = { s ->
-                        if (s.place && !m.cam.settings.place && !m.allowed(Manifest.permission.ACCESS_COARSE_LOCATION)) askPlace.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-                        else m.setCamera(m.cam.copy(settings = s))
-                    }, check = { m.updater.check(asked = true, m::say) }, source = { m.view("https://github.com/Kono-o/shoegaze".toUri(), null) }))
-            }
-            Place.Photos -> {
-                BackHandler { m.place = Place.Camera }
-                RollScreen(m.data, shots, busy, m.copied != null, RollActions(back = { m.place = Place.Camera }, open = { m.open(it) },
-                    import = { pick.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }, delete = { it.forEach(m.roll::delete) },
-                    copyEdits = { id -> m.copied = m.roll.find(id)?.recipe; m.say("Edits copied. Pick photos to paste onto.") }, pasteEdits = m::paste, save = { m.saveAll(it) }))
-            }
-            is Place.Editing -> {
-                BackHandler { if (m.post != null) m.post = null else m.close() }
-                val e = m.edit ?: return@Box
-                key(p.id) {
-                    EditScreen(e, looks, m.saving, EditActions(back = m::close, save = { m.save() },
-                        share = m::lay, saveLook = m::saveLook, shareLook = m::shareLook, star = { m.book.star(it.id) },
-                        pasteLook = { m.addLook(clipboard.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()) },
-                        deleteLook = { m.book.remove(it.id) }, showing = m.stage::show,
-                        addLut = { pickLut.launch(arrayOf("*/*")) }, deleteLut = { m.luts.remove(it) }), { StageView(m.stage, it, fill = false, clear = body.shell) }, luts = luts, stars = stars)
-                }
-                m.post?.let { post ->
-                    val insta = remember { ctx.packageManager.getLaunchIntentForPackage(INSTAGRAM) != null }
-                    PostScreen(post, m.saving, PostActions(back = { m.post = null }, save = { m.savePost(it) }, share = { m.savePost(it) { u -> send(u) } }, instagram = if (insta) { s -> m.savePost(s) { u -> send(u, INSTAGRAM) } } else null))
-                }
-                m.card?.let { (look, code) -> LookCard(look, code, { share(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "${look.name}, a look for Shoegaze:\n$code"), "Share look") }) { m.card = null } }
-            }
-        }
-        UpdatePrompt(update, UpdateActions(m.updater::install, m.updater::later, m.updater::skip, { allowInstall.launch(m.updater.permissionPage()) }))
-        Notice(notice?.let { n -> n.copy(run = { n.run(); m.notice.value = null }) }, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = if (m.place == Place.Camera) 140.dp else 0.dp)) // clear of the shutter
-    }
-}
-
-private const val INSTAGRAM = "com.instagram.android"

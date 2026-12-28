@@ -1,4 +1,7 @@
 <resources>
     <string name="app_name">Shoegaze</string>
     <string name="edit_in">Edit in Shoegaze</string>
+    <string name="cut_selfie">Take a selfie</string>
+    <string name="cut_film">Record a video</string>
+    <string name="cut_night">Night photo</string>
 </resources>

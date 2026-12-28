@@ -81,22 +81,7 @@
       0.03
     ]
   ],
-  "maskFields": [
-    "kind",
-    "ax",
-    "ay",
-    "bx",
-    "by",
-    "feather",
-    "invert",
-    "exposure",
-    "temp",
-    "contrast",
-    "saturation",
-    "highlights",
-    "shadows",
-    "clarity"
-  ],
+  "maskFields": ["kind", "ax", "ay", "bx", "by", "feather", "invert", "touched", "exposure", "temp", "tint", "hue", "contrast", "highlights", "shadows", "saturation", "clarity", "texture", "soft", "whites"],
   "params": [
     {"id": "exposure", "group": "light", "label": "Exposure", "min": -3, "max": 3, "def": 0},
     {"id": "contrast", "group": "light", "label": "Contrast", "min": -1, "max": 1, "def": 0},
@@ -176,7 +161,7 @@
     {"id": "squeeze", "group": "lens", "label": "Stretch", "min": -1, "max": 1, "def": 0},
     {"id": "flash", "group": "lens", "label": "Flash falloff", "min": 0, "max": 1, "def": 0},
     {"id": "blur", "group": "focus", "label": "Blur", "min": 0, "max": 1, "def": 0},
-    {"id": "blur_shape", "group": "focus", "label": "Keep sharp", "min": 0, "max": 2, "def": 0, "type": "choice", "options": ["Spot", "Band", "Nothing"]},
+    {"id": "blur_shape", "group": "focus", "label": "Keep sharp", "min": 0, "max": 3, "def": 0, "type": "choice", "options": ["Spot", "Band", "Nothing", "Person"]},
     {"id": "blur_zone", "group": "focus", "label": "Sharp area size", "min": 0, "max": 1, "def": 0.35},
     {"id": "blur_x", "group": "focus", "label": "Across", "min": 0, "max": 1, "def": 0.5},
     {"id": "blur_y", "group": "focus", "label": "Down", "min": 0, "max": 1, "def": 0.5},
@@ -231,12 +216,15 @@
     {"id": "curve", "type": "curve", "def": [[[0, 0], [1, 1]], [[0, 0], [1, 1]], [[0, 0], [1, 1]], [[0, 0], [1, 1]]], "hidden": true},
     {"id": "crop", "type": "vec", "n": 4, "def": [0, 0, 1, 1], "hidden": true, "photo": true},
     {"id": "straighten", "group": "crop", "label": "Straighten", "min": -20, "max": 20, "def": 0, "photo": true, "unit": "°"},
+    {"id": "lean_v", "group": "crop", "label": "Vertical", "min": -1, "max": 1, "def": 0, "photo": true},
+    {"id": "lean_h", "group": "crop", "label": "Horizontal", "min": -1, "max": 1, "def": 0, "photo": true},
     {"id": "rot90", "def": 0, "min": 0, "max": 3, "hidden": true, "photo": true},
     {"id": "flip", "def": 0, "min": 0, "max": 1, "hidden": true, "photo": true},
     {"id": "heal_n", "def": 0, "min": 0, "max": 12, "hidden": true, "photo": true},
     {"id": "heal", "type": "vec", "n": 60, "def": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "hidden": true, "photo": true},
     {"id": "double", "def": 0, "min": 0, "max": 1, "hidden": true, "photo": true},
-    {"id": "mask", "type": "vec", "n": 56, "def": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "hidden": true, "photo": true},
+    {"id": "mask", "type": "vec", "n": 160, "def": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "hidden": true, "photo": true},
+    {"id": "mask_show", "def": 0, "min": 0, "max": 8, "hidden": true, "photo": true},
     {"id": "seed", "def": 1, "min": 0, "max": 9999, "hidden": true, "photo": true},
     {"id": "date", "type": "vec", "n": 8, "def": [10, 0, 4, 0, 7, 1, 8, -1], "hidden": true, "photo": true}
   ]

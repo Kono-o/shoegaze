@@ -1,76 +1,146 @@
 package app.shoegaze.ui
 
+import android.graphics.BitmapFactory
+import android.text.format.DateUtils
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
-import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
-import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.shoegaze.data.Shot
 import app.shoegaze.engine.EngineData
 import app.shoegaze.engine.lookOf
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.Calendar
 
 class RollActions(
     val back: () -> Unit = {}, val open: (Shot) -> Unit = {}, val import: () -> Unit = {}, val delete: (Set<String>) -> Unit = {},
-    val copyEdits: (String) -> Unit = {}, val pasteEdits: (Set<String>) -> Unit = {}, val save: (Set<String>) -> Unit = {},
+    val copyEdits: (String) -> Unit = {}, val pasteEdits: (Set<String>) -> Unit = {}, val save: (Set<String>) -> Unit = {}, val share: (Set<String>) -> Unit = {},
 )
 
-/** Photos keep their own shapes, pinned up in columns. Long-press picks several. */
+enum class Pile(val label: String, val none: String) {
+    All("All", ""), Photos("Photos", "No photos here yet."), Videos("Videos", "Videos you film will be here."), Starred("Starred", "Open a photo and press the star to keep it here.");
+    fun has(s: Shot) = when (this) { All -> true; Photos -> s.film == null; Videos -> s.film != null; Starred -> s.starred }
+}
+
+/** Photos keep their own shapes, laid in rows that end flush, newest first. Hold one to pick several. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun RollScreen(data: EngineData, shots: List<Shot>, busy: Set<String>, canPaste: Boolean, a: RollActions) {
-    val b = LocalBody.current
-    var picked by remember { mutableStateOf(emptySet<String>()) }
-    var asking by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().background(b.shell).safeDrawingPadding()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            GlyphKey(if (picked.isEmpty()) Glyphs.Camera else Glyphs.Back, if (picked.isEmpty()) "Back to camera" else "Clear selection", { if (picked.isEmpty()) a.back() else picked = emptySet() })
-            Text(if (picked.isEmpty()) "Your photos" else "${picked.size} picked", style = Badge.copy(fontSize = androidx.compose.ui.unit.TextUnit(20f, androidx.compose.ui.unit.TextUnitType.Sp)), modifier = Modifier.weight(1f).padding(start = 6.dp), maxLines = 1)
-            if (picked.isEmpty()) TextKey("Add photos", a.import) else GlyphKey(Glyphs.Bin, "Delete picked photos", { asking = true })
+fun RollScreen(data: EngineData, shots: List<Shot>, busy: Set<String>, canPaste: Boolean, a: RollActions, pile: Pile = Pile.All, onPile: (Pile) -> Unit = {}) {
+    var picked by remember { mutableStateOf(emptySet<String>()) }; var asking by remember { mutableStateOf(false) }; val view = LocalView.current; val accent = LocalAccent.current
+    val seen = remember(shots, pile) { shots.filter(pile::has) }; val days = remember(seen) { seen.groupBy { dayOf(it.takenAt) }.toList() }; val photosOnly = seen.filter { it.id in picked }.all { it.film == null }
+    LaunchedEffect(seen) { picked = picked.filter { id -> seen.any { it.id == id } }.toSet() }
+    androidx.activity.compose.BackHandler(picked.isNotEmpty()) { picked = emptySet() }
+    Column(Modifier.fillMaxSize().background(Panel.Black).safeDrawingPadding()) {
+        if (picked.isEmpty()) TopBar("Your photos", "Back to camera", a.back, Glyphs.Camera) { Key(Glyphs.Add, "Add photos from your gallery", a.import) }
+        else TopBar("${picked.size} picked", "Clear selection", { picked = emptySet() }, Glyphs.Close) {
+            Key(Glyphs.Share, "Share picked", { a.share(picked) }); Key(Glyphs.Bin, "Delete picked", { asking = true })
         }
-        if (shots.isEmpty()) Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center) {
-            Text("Nothing on the roll yet", style = Badge)
-            Gap(8.dp)
-            Text("Take a photo, or add some you already have. You can change the film on any of them later.", style = Text16, color = b.soft)
-            Gap(20.dp)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { TextKey("Open camera", a.back, strong = true); TextKey("Add photos", a.import) }
-        } else LazyVerticalStaggeredGrid(StaggeredGridCells.Adaptive(160.dp), Modifier.weight(1f), contentPadding = PaddingValues(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalItemSpacing = 8.dp) {
-            items(shots, key = { it.id }) { s ->
-                val on = s.id in picked; val name = data.lookOf(s.recipe).name
-                val img = rememberPicture(s.id to s.thumbStamp) { android.graphics.BitmapFactory.decodeFile(s.thumb.path) }
-                Box(Modifier.fillMaxWidth().aspectRatio(img?.let { it.width.toFloat() / it.height } ?: 0.75f)
-                    .border(if (on) 4.dp else 0.dp, if (on) b.bloom else Color.Transparent, BoxShape).padding(if (on) 7.dp else 0.dp).clip(BoxShape).background(b.groove)
-                    .combinedClickable(onLongClickLabel = "Pick", onLongClick = { picked = picked + s.id }) {
-                        if (picked.isEmpty()) a.open(s) else picked = if (on) picked - s.id else picked + s.id
-                    }.semantics { contentDescription = "Photo on $name"; selected = on }) {
-                    if (img != null) androidx.compose.foundation.Image(img, null, Modifier.fillMaxSize())
-                    if (s.id in busy) Text("Developing", Modifier.align(Alignment.Center), color = Color.White)
+        if (shots.isEmpty()) Column(Modifier.fillMaxSize().dots().padding(32.dp), Arrangement.Center) {
+            Text("No photos yet", style = Type.Hero); Gap(8.dp)
+            Text("Take a photo, or add some you already have. You can change the look on any of them later.", color = Panel.Dim); Gap(20.dp)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { Pill("Open camera", a.back, strong = true); Pill("Add photos", a.import) }
+        } else {
+            Tabs(Pile.entries.map { it to it.label }, pile, { view.tick(); onPile(it) })
+            if (seen.isEmpty()) Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) { Text(pile.none, color = Panel.Dim) }
+            else BoxWithConstraints(Modifier.weight(1f)) {
+                val across = maxWidth - EDGE * 2; val shapes by produceState(emptyMap<String, Float>(), shots) { value = withContext(Dispatchers.IO) { shots.associate { it.id to shapeOf(it) } } }
+                val laid = remember(days, shapes, across) { days.map { (day, list) -> Triple(day, list[0].takenAt, rows(list, across.value) { shapes[it.id] ?: 0.75f }) } }
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(EDGE), verticalArrangement = Arrangement.spacedBy(GAP)) {
+                    for ((day, at, lines) in laid) {
+                        item("day$day") { Text(dayName(at), Modifier.padding(start = 8.dp, top = 14.dp, bottom = 6.dp).semantics { heading() }, style = Type.Strong) }
+                        items(lines, key = { it.shots[0].id }) { line -> Row(Modifier.animateItem(), Arrangement.spacedBy(GAP)) {
+                            for (s in line.shots) key(s.id) { val on = s.id in picked
+                                Print(data, s, on, picked.isNotEmpty(), s.id in busy, accent.colour, Modifier.size(line.tall.dp * line.shape(s), line.tall.dp), Modifier.combinedClickable(onLongClickLabel = "Pick", onLongClick = { view.land(); picked = if (on) picked - s.id else picked + s.id }) { if (picked.isEmpty()) a.open(s) else { view.tick(); picked = if (on) picked - s.id else picked + s.id } })
+                            }
+                        } }
+                    }
                 }
             }
         }
-        if (picked.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (picked.size == 1) TextKey("Copy edits", { a.copyEdits(picked.first()); picked = emptySet() }, Modifier.weight(1f))
-            TextKey("Paste edits", { a.pasteEdits(picked); picked = emptySet() }, Modifier.weight(1f), enabled = canPaste)
-            TextKey("Save", { a.save(picked); picked = emptySet() }, Modifier.weight(1f), strong = true)
+        AnimatedVisibility(picked.isNotEmpty(), enter = expandVertically(spring(0.9f, 500f)), exit = shrinkVertically()) {
+            Row(Modifier.fillMaxWidth().ruled(bottom = false).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Pill("Copy edits", { a.copyEdits(picked.first()); picked = emptySet() }, Modifier.weight(1f), enabled = picked.size == 1 && photosOnly)
+                Pill("Paste", { a.pasteEdits(picked); picked = emptySet() }, Modifier.weight(0.8f), enabled = canPaste && photosOnly)
+                Pill("Save", { a.save(picked); picked = emptySet() }, Modifier.weight(0.8f), strong = true, enabled = photosOnly)
+            }
         }
     }
-    if (asking) Ask("Delete ${if (picked.size == 1) "this photo" else "${picked.size} photos"}?", "The original goes too. Copies already saved to your gallery stay there.", "Delete", { a.delete(picked); picked = emptySet(); asking = false }) { asking = false }
+    if (asking) AskDelete(picked.size, picked.size == 1 && !photosOnly, { a.delete(picked); picked = emptySet(); asking = false }) { asking = false }
 }
 
 @Composable
-fun Ask(title: String, body: String, yes: String, onYes: () -> Unit, onNo: () -> Unit) = androidx.compose.material3.AlertDialog(
-    onDismissRequest = onNo, title = { Text(title, style = Badge.copy(fontSize = androidx.compose.ui.unit.TextUnit(20f, androidx.compose.ui.unit.TextUnitType.Sp))) }, text = { Text(body, style = Text16) },
-    confirmButton = { TextKey(yes, onYes, strong = true) }, dismissButton = { TextKey("Cancel", onNo) })
+fun AskDelete(n: Int, film: Boolean, yes: () -> Unit, no: () -> Unit) =
+    Ask("Delete ${if (n > 1) "these $n" else if (film) "this video" else "this photo"}?", "${if (n > 1) "They go" else "It goes"} from Shoegaze and from your phone's gallery. This can't be undone.", "Delete", yes, no)
+
+@Composable
+private fun Print(data: EngineData, s: Shot, on: Boolean, picking: Boolean, busy: Boolean, accent: Color, place: Modifier, modifier: Modifier) {
+    val img = rememberPicture(s.id to s.thumbStamp, cached = true) { BitmapFactory.decodeFile(s.thumb.path) }; val k by animateFloatAsState(if (on) 0.9f else 1f, spring(0.6f, 600f), label = "pick"); val name = data.lookOf(s.recipe).name
+    Box(place.scale(k).border(if (on) 3.dp else 0.dp, if (on) accent else Color.Transparent, PrintShape).clip(PrintShape).background(Panel.Raise).then(modifier)
+        .semantics { contentDescription = if (s.film != null) "Video" else "Photo on $name"; selected = on }) {
+        if (img != null) Image(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        Row(Modifier.align(Alignment.BottomStart).padding(6.dp), Arrangement.spacedBy(4.dp)) {
+            for (i in listOfNotNull(Glyphs.Play.takeIf { s.film != null }, Glyphs.Motion.takeIf { s.moving }, Glyphs.StarOn.takeIf { s.starred })) Icon(i, null, Modifier.size(20.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)).padding(3.dp), tint = Color.White)
+        }
+        if (busy) Text("Developing", Modifier.align(Alignment.Center).clip(PillShape).background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 10.dp, vertical = 4.dp), color = Color.White, style = Type.Small)
+        if (picking) Box(Modifier.align(Alignment.TopEnd).padding(7.dp).size(22.dp).clip(CircleShape).background(if (on) accent else Color.Black.copy(alpha = 0.4f)).border(1.5.dp, if (on) accent else Color.White, CircleShape), contentAlignment = Alignment.Center) { if (on) Icon(Glyphs.Check, null, Modifier.size(15.dp), tint = LocalAccent.current.on) }
+    }
+}
+
+private val EDGE = 6.dp
+private val GAP = 4.dp
+
+/** One row of the wall: photos side by side, all [tall] high. */
+internal class Line<T>(val shots: List<T>, val tall: Float, val shape: (T) -> Float)
+
+/** Fills rows left to right, then sizes each so it ends exactly at the edge. The last one of a day stays at a normal height. */
+internal fun <T> rows(all: List<T>, across: Float, gap: Float = GAP.value, about: Float = 168f, shapeOf: (T) -> Float): List<Line<T>> {
+    val out = mutableListOf<Line<T>>(); var row = mutableListOf<T>(); var sum = 0f
+    val shape = { t: T -> shapeOf(t).coerceIn(0.5f, 2.4f) }
+    for (t in all) {
+        row += t; sum += shape(t); val room = across - gap * (row.size - 1)
+        if (sum * about >= room) { out += Line(row, room / sum, shape); row = mutableListOf(); sum = 0f }
+    }
+    if (row.isNotEmpty()) out += Line(row, minOf(about, (across - gap * (row.size - 1)) / sum), shape)
+    return out
+}
+
+/** Read from the head of the file, so the wall doesn't jump about as pictures arrive. */
+private val shapes = android.util.LruCache<Pair<String, Any?>, Float>(4000)
+private fun shapeOf(s: Shot): Float = shapes[s.id to s.thumbStamp] ?: BitmapFactory.Options().run {
+    inJustDecodeBounds = true; BitmapFactory.decodeFile(s.thumb.path, this); if (outWidth > 0 && outHeight > 0) (outWidth.toFloat() / outHeight).also { shapes.put(s.id to s.thumbStamp, it) } else 0.75f
+}
+
+private fun dayOf(t: Long) = Calendar.getInstance().apply { timeInMillis = t }.let { it.get(Calendar.YEAR) * 1000 + it.get(Calendar.DAY_OF_YEAR) }
+@Composable
+private fun dayName(t: Long): String {
+    val today = dayOf(System.currentTimeMillis())
+    return when (dayOf(t)) { today -> "Today"; dayOf(System.currentTimeMillis() - 86_400_000) -> "Yesterday"
+        else -> DateUtils.formatDateTime(LocalContext.current, t, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY or if (dayOf(t) / 1000 == today / 1000) DateUtils.FORMAT_NO_YEAR else DateUtils.FORMAT_SHOW_YEAR) }
+}

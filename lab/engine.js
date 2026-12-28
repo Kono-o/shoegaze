@@ -1,7 +1,7 @@
 // WebGL2 host for the shared engine. Engine.kt is the same interpreter on Android.
 import { bakeCurves } from './resolve.js';
 
-const FILES = ['develop', 'defocus', 'flare', 'guide', 'down', 'blur', 'tone', 'bright', 'smear', 'film', 'ccd', 'isp', 'dct', 'finish', 'present'];
+const FILES = ['develop', 'defocus', 'flare', 'guide', 'down', 'blur', 'tone', 'bright', 'smear', 'film', 'ccd', 'isp', 'dct', 'finish', 'peek', 'present'];
 
 export async function loadEngineData(base = '../engine/') {
   const json = n => fetch(`${base}${n}.json`).then(r => r.json());
@@ -110,7 +110,7 @@ export class Engine {
     this.src = { tex, w, h };
   }
 
-  /** '@brush' (painted masks, one per channel) or '@second' (double exposure). Null clears it. */
+  /** '@brush' and '@brush2' (painted masks, one per channel), '@people' (who is in the photo) or '@second' (double exposure). Null clears it. */
   setExtra(name, img) {
     const gl = this.gl;
     if (this.extra[name]) gl.deleteTexture(this.extra[name]);
@@ -189,7 +189,7 @@ export class Engine {
     const pr = this.programs.present;
     gl.useProgram(pr.prog);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, result.tex);
-    gl.uniform1i(pr.uniforms.u_tex0.loc, 0); gl.uniform1f(pr.uniforms.u_flipY.loc, 1); gl.uniform1f(pr.uniforms.u_wide.loc, 0); gl.uniform1f(pr.uniforms.u_argb.loc, 0);
+    gl.uniform1i(pr.uniforms.u_tex0.loc, 0); gl.uniform1f(pr.uniforms.u_flipY.loc, 1); gl.uniform1f(pr.uniforms.u_wide.loc, 0); gl.uniform1f(pr.uniforms.u_argb.loc, 0); gl.uniform1f(pr.uniforms.u_zebra.loc, 0); gl.uniform1f(pr.uniforms.u_peak.loc, 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     const err = gl.getError();
     if (err) throw new Error(`WebGL error ${err}`);

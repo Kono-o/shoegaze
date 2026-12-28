@@ -1,7 +1,7 @@
-<!-- A lens caught mid-shake: one ring, drifting out of focus. -->
+<!-- A lens caught mid-shake: one ring in the shutter's colour, drifting out of focus. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:pathData="M63,54m-17,0a17,17 0,1 1,34 0a17,17 0,1 1,-34 0" android:strokeColor="#40FFFFFF" android:strokeWidth="7" />
-    <path android:pathData="M56,54m-17,0a17,17 0,1 1,34 0a17,17 0,1 1,-34 0" android:strokeColor="#80FFFFFF" android:strokeWidth="7" />
-    <path android:pathData="M49,54m-17,0a17,17 0,1 1,34 0a17,17 0,1 1,-34 0" android:strokeColor="#FFFFFFFF" android:strokeWidth="7" />
+    <path android:pathData="M64,54m-17,0a17,17 0,1 1,34 0a17,17 0,1 1,-34 0" android:strokeColor="#38C5F04A" android:strokeWidth="7" />
+    <path android:pathData="M56,54m-17,0a17,17 0,1 1,34 0a17,17 0,1 1,-34 0" android:strokeColor="#80C5F04A" android:strokeWidth="7" />
+    <path android:pathData="M48,54m-17,0a17,17 0,1 1,34 0a17,17 0,1 1,-34 0" android:strokeColor="#FFC5F04A" android:strokeWidth="7" />
 </vector>

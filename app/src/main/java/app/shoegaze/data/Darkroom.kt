@@ -7,6 +7,8 @@ import android.net.Uri
 import android.os.Build
 import app.shoegaze.engine.EngineData
 import app.shoegaze.engine.GlStage
+import app.shoegaze.engine.People
+import app.shoegaze.ui.Geometry
 import app.shoegaze.engine.Recipe
 import app.shoegaze.engine.resolve
 import kotlinx.coroutines.CoroutineScope
@@ -22,7 +24,7 @@ import java.io.File
 import java.util.Calendar
 
 /** Renders finished photos in the background, one at a time so memory stays bounded. */
-class Darkroom(private val context: Context, val data: EngineData, val roll: Roll, private val luts: LutBox, private val keepPlace: () -> Boolean = { false }) {
+class Darkroom(private val context: Context, val data: EngineData, val roll: Roll, private val luts: LutBox, private val people: () -> People, private val keepPlace: () -> Boolean = { false }) {
     /** Full size, unless the phone is short of memory. */
     private val full = if (ActivityManager.MemoryInfo().also { context.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }.totalMem < 5_000_000_000) 3072 else 4096
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -32,17 +34,17 @@ class Darkroom(private val context: Context, val data: EngineData, val roll: Rol
     private val lock = Mutex()
     private val stage by lazy { GlStage(data, "darkroom", luts::load) { errors.value = it.message } }
 
-    fun develop(shot: Shot, toGallery: Boolean) = scope.launch {
+    fun develop(shot: Shot, toGallery: Boolean, to: Uri? = null, then: (Uri?) -> Unit = {}) = scope.launch {
         busy.update { it + shot.id }
-        try { render(shot, toGallery) }
+        try { val u = render(shot, toGallery, to); withContext(Dispatchers.Main) { then(u) } }
         catch (e: Exception) { errors.value = e.message ?: "That photo couldn't be developed" }
         catch (e: OutOfMemoryError) { errors.value = "The phone ran out of memory. Close other apps and try again." }
         finally { busy.update { it - shot.id } }
     }
 
     /** Renders at full size, saves it to the gallery, returns its address. */
-    suspend fun export(shot: Shot): Uri = withContext(Dispatchers.IO) {
-        try { checkNotNull(render(shot, true)) }
+    suspend fun export(shot: Shot, to: Uri? = null): Uri = withContext(Dispatchers.IO) {
+        try { checkNotNull(render(shot, true, to)) }
         catch (e: OutOfMemoryError) { throw IllegalStateException("The phone ran out of memory. Close other apps and try again.", e) }
     }
 
@@ -52,12 +54,24 @@ class Darkroom(private val context: Context, val data: EngineData, val roll: Rol
         catch (e: OutOfMemoryError) { throw IllegalStateException("The phone ran out of memory. Close other apps and try again.", e) }
     }
 
+    /** Makes sure anything that needs to know where the people are can find out. Slow the first time for each photo. */
+    fun peopleIn(shot: Shot, picture: Bitmap? = null): ByteArray {
+        if (shot.people.length() == 0L) {
+            val b = picture ?: Photos.decode(shot.original, 512); val n = People.SIZE; val small = Bitmap.createScaledBitmap(b, n, n, true)
+            val px = IntArray(n * n); small.getPixels(px, 0, n, 0, 0, n, n); if (small !== b) small.recycle(); if (picture == null) b.recycle()
+            shot.people.writeBytes(bytes(people().find(px)))
+        }
+        return shot.people.readBytes()
+    }
+
     private fun load(shot: Shot, long: Int) {
-        stage.setBitmap(Photos.decode(shot.original, long))
+        val b = Photos.decode(shot.original, long)
+        stage.setPeople(if (shot.recipe.wantsPeople) peopleIn(shot, b) else null)
+        stage.setBitmap(b)
         stage.setSecond(if (shot.second.exists()) Photos.decode(shot.second, minOf(long, 2048)) else null)
     }
 
-    private suspend fun render(shot: Shot, toGallery: Boolean): Uri? = lock.withLock {
+    private suspend fun render(shot: Shot, toGallery: Boolean, to: Uri? = null): Uri? = lock.withLock {
         val values = data.resolve(shot.recipe)
         var uri: Uri? = null
         load(shot, if (toGallery) full else THUMB_SOURCE)
@@ -69,9 +83,11 @@ class Darkroom(private val context: Context, val data: EngineData, val roll: Rol
                 catch (e: kotlinx.coroutines.CancellationException) { throw e }
                 catch (e: IllegalStateException) { last = e; size = size * 3 / 4 }
             }
-            uri = Photos.saveToGallery(context, checkNotNull(out) { last?.message ?: "The photo couldn't be rendered" }, shot.takenAt, shot.original, keepPlace())
-            out.recycle()
+            uri = Photos.saveToGallery(context, checkNotNull(out) { last?.message ?: "The photo couldn't be rendered" }, shot.takenAt, shot.original, keepPlace(), shot.motion, File(shot.dir, "motion.at").takeIf { it.exists() }?.readText()?.toLongOrNull() ?: 0, to)
+            out.recycle(); if (to == null) roll.saved(shot.id, uri.toString())
         }
+        val seen = stage.export(values, VIEW); val half = File(shot.dir, "view.tmp")
+        half.outputStream().use { seen.compress(Bitmap.CompressFormat.JPEG, 90, it) }; half.renameTo(shot.view); seen.recycle()
         val small = stage.export(values, 480)
         val temp = File(shot.dir, "thumb.tmp")
         @Suppress("DEPRECATION")
@@ -82,8 +98,12 @@ class Darkroom(private val context: Context, val data: EngineData, val roll: Rol
         uri
     }
 
-    private companion object { const val THUMB_SOURCE = 1200 }
+    private companion object { const val THUMB_SOURCE = 1600; const val VIEW = 1600 }
 }
+
+fun bytes(m: FloatArray) = ByteArray(m.size) { (m[it] * 255f + 0.5f).toInt().toByte() }
+/** Blur that spares people, or an area made of them. */
+val Recipe.wantsPeople get() = params["blur_shape"]?.get(0) == 3f || photo["mask"]?.let { m -> m.indices.any { it % Geometry.STRIDE == 0 && m[it] == 6f } } == true
 
 /** Date-stamp digits in the order the shader wants: ' Y Y M M D D blank. */
 fun stampDigits(time: Long): List<Float> {
