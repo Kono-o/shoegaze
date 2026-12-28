@@ -1,6 +1,6 @@
 name: Check
 on:
-  push: { branches: [main] }
+  workflow_dispatch: # started by hand, not on every push
   pull_request:
 permissions: { contents: read }
 concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
