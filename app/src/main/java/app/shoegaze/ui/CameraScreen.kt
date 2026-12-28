@@ -54,7 +54,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -72,7 +71,6 @@ import app.shoegaze.camera.Mode
 import app.shoegaze.camera.Pro
 import app.shoegaze.camera.Shape
 import app.shoegaze.camera.Sweep
-import app.shoegaze.camera.VideoSize
 import app.shoegaze.data.Grid
 import app.shoegaze.data.Settings
 import app.shoegaze.data.Shot
