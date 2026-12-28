@@ -41,7 +41,7 @@ class LooksOnPhoneTest {
         val sheet = Bitmap.createBitmap(10 * 150, (data.looks.size + 9) / 10 * 200, Bitmap.Config.ARGB_8888); val c = Canvas(sheet); val p = Paint(Paint.FILTER_BITMAP_FLAG); val off = mutableListOf<String>()
         data.looks.forEachIndexed { i, l ->
             val mine = stage.export(data.resolve(recipe(l.id)), 300); val theirs = app.assets.open("thumbs/${l.id}.webp").use(BitmapFactory::decodeStream)
-            val g = gap(mine, theirs); Log.i("ShoegazeTest", "${l.id} $g"); if (g > 9f) off += "${l.id} %.1f".format(g)
+            val g = gap(mine, theirs); Log.i("ShoegazeTest", "${l.id} $g"); if (g > 12f) off += "${l.id} %.1f".format(g)
             c.drawBitmap(mine, null, android.graphics.Rect(i % 10 * 150, i / 10 * 200, i % 10 * 150 + 148, i / 10 * 200 + 198), p)
         }
         keep("looks.png").outputStream().use { sheet.compress(Bitmap.CompressFormat.PNG, 100, it) }

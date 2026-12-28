@@ -15,7 +15,8 @@ float maskWeight(int o, vec2 uv) {
   if (kind == 0) return 0.0;
   vec2 a = vec2(u_mask[o + 1], u_mask[o + 2]), b = vec2(u_mask[o + 3], u_mask[o + 4]);
   if (kind == 3) {
-    float p = texture(u_tex2, uv)[o / 14];
+    // Picking a channel with [o / 14] is legal but crashes some drivers.
+    float p = dot(texture(u_tex2, uv), vec4(o == 0, o == 14, o == 28, o == 42));
     return u_mask[o + 6] > 0.5 ? 1.0 - p : p;
   }
   float feather = clamp(u_mask[o + 5], 0.02, 1.0), w;
