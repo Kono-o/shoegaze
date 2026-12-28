@@ -15,10 +15,10 @@ enum class PostShape(val label: String, val w: Int, val h: Int) {
 enum class Backdrop(val label: String, val colour: Int?) {
     Fill("Fill the frame", null), White("White", 0xFFFFFFFF.toInt()), Cream("Cream", 0xFFF4EDE0.toInt()), Black("Black", 0xFF0B0B0D.toInt()), Pink("Pink", 0xFFF6D3DD.toInt()), Blur("Blurred photo", null)
 }
-data class PostSpec(val shape: PostShape = PostShape.Portrait, val back: Backdrop = Backdrop.Fill, val margin: Float = 0.06f, val slides: Int = 1)
+data class PostSpec(val shape: PostShape = PostShape.Portrait, val back: Backdrop = Backdrop.Fill, val margin: Float = 0.06f, val slides: Int = 1, val output: PhotoOutput = PhotoOutput())
 
 /** Lays a finished photo out for posting. The preview and the saved file both come from [draw]. */
-class Post(val photo: Bitmap) {
+class Post(val photo: Bitmap, val output: PhotoOutput = PhotoOutput(), val motion: Boolean = false) {
     private val blurred by lazy { blur(photo) }
 
     /** [w] x [h] covers every slide side by side. */

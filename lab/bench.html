@@ -5,7 +5,7 @@ import { resolve, parseCube } from './resolve.js';
 const data = await loadEngineData();
 const engine = new Engine(document.getElementById('c'), data);
 window.looks = data.looks.looks.map(l => l.id);
-window.load = async url => { const i = new Image(); i.src = url; await i.decode(); engine.setSource(i); };
+window.load = async url => { const i = new Image(); i.src = url; await i.decode(); window.sampleAspect = i.width / i.height; engine.setSource(i); };
 window.shoot = (recipe, long, type = 'image/jpeg', q = 0.93) => {
   engine.render(resolve(data, recipe), long); return document.getElementById('c').toDataURL(type, q);
 };

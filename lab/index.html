@@ -19,10 +19,11 @@ button:focus-visible,.row label:focus-within,summary:focus-visible{outline:3px s
 </style></head><body>
 <main><canvas id="view" aria-label="Rendered photo"></canvas></main><nav id="looks" aria-label="Looks"></nav>
 <aside><h1>Look lab</h1><p id="blurb"></p>
-<div class="row"><label>Open photo<input id="file" type="file" accept="image/*" hidden></label><label>Open LUT<input id="cube" type="file" accept=".cube" hidden></label><button id="copy">Copy look</button><button id="save">Save photo</button><button id="reset">Reset sliders</button></div>
+<div class="row"><label>Open photo<input id="file" type="file" accept="image/*" hidden></label><label>Open LUT<input id="cube" type="file" accept=".cube" hidden></label><button id="import">Import preset</button><input hidden type="file" id="preset" accept=".json,application/json"><button id="export">Export preset</button><button id="copy">Copy look</button><button id="save">Save photo</button><button id="reset">Reset sliders</button></div>
 <div id="controls"></div></aside>
 <script type="module">
 import { loadEngineData, Engine } from './engine.js';
+import { preset, readPreset } from './presets.js';
 import { resolve, parseCube } from './resolve.js';
 const $ = id => document.getElementById(id);
 const data = await loadEngineData(), engine = new Engine($('view'), data);
@@ -48,10 +49,11 @@ function controls() {
   }
   $('blurb').textContent = lookOf().blurb;
 }
-for (const l of data.looks.looks) {
+function addSwatch(l) {
   const b = document.createElement('button'); b.className = 'box'; b.textContent = l.name; b.style.background = l.box[0]; b.style.color = l.box[1];
-  b.onclick = () => { recipe = { ...recipe, look: l.id, params: {} }; mark(); controls(); draw(); }; b.dataset.id = l.id; $('looks').append(b);
+  b.onclick = () => { recipe = { look: l.id, params: {}, strength: l.mix ?? 1, vibes: {} }; mark(); controls(); draw(); }; b.dataset.id = l.id; $('looks').append(b); return b;
 }
+data.looks.looks.forEach(addSwatch);
 const mark = () => { for (const b of $('looks').children) b.setAttribute('aria-pressed', b.dataset.id === recipe.look); };
 async function open(url) { const i = new Image(); i.src = url; await i.decode(); engine.setSource(i); draw(); }
 $('file').onchange = e => e.target.files[0] && open(URL.createObjectURL(e.target.files[0]));
@@ -60,11 +62,29 @@ $('cube').onchange = e => e.target.files[0] && lut(e.target.files[0]);
 addEventListener('dragover', e => e.preventDefault());
 addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f?.type.startsWith('image/')) open(URL.createObjectURL(f)); else if (f?.name.toLowerCase().endsWith('.cube')) lut(f); });
 $('reset').onclick = () => { recipe = { look: recipe.look, strength: 1, vibes: {}, params: {} }; controls(); draw(); };
-// Produces a line ready to paste into engine/looks.json.
+$('import').onclick = () => $('preset').click();
+$('preset').onchange = async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  e.target.value = '';
+  try {
+    if (file.size > 131072) throw Error('Preset is too large.');
+    const l = readPreset(data, await file.text(), 'my-' + data.looks.looks.length);
+    data.looks.looks.push(l);
+    const b = addSwatch(l);
+    b.click();
+    b.scrollIntoView({ block: 'nearest', inline: 'center' });
+  } catch (error) { $('blurb').textContent = error.message; }
+};
+$('export').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(preset(data, recipe))], { type: 'application/json' }));
+  a.download = recipe.look + '.shoegaze.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
 $('copy').onclick = async () => {
-  const l = lookOf(), params = { ...l.params, ...recipe.params };
-  for (const v of data.vibes.vibes) for (const [k, a] of Object.entries(v.add)) if (recipe.vibes[v.id]) { const p = data.params.params.find(p => p.id === k); params[k] = +Math.min(p.max, Math.max(p.min, (params[k] ?? p.def) + a * recipe.vibes[v.id])).toFixed(3); }
-  await navigator.clipboard.writeText(JSON.stringify({ ...l, id: l.id + '-new', name: l.name + ' (new)', params }));
+  await navigator.clipboard.writeText(JSON.stringify(preset(data, recipe)));
   $('copy').textContent = 'Copied'; setTimeout(() => { $('copy').textContent = 'Copy look'; }, 1200);
 };
 $('save').onclick = () => { engine.render(resolve(data, recipe), 4096); $('view').toBlob(b => { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = `shoegaze-${recipe.look}.jpg`; a.click(); draw(); }, 'image/jpeg', 0.95); };

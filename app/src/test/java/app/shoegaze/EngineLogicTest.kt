@@ -19,6 +19,17 @@ val testData by lazy { EngineData.load { File(engineDir, it).readText() } }
 class EngineLogicTest {
     private val data = testData
 
+    @Test fun presetFileAndCodeMatch() {
+        for (look in data.looks) {
+            val mix = look.copy(mix = .63f)
+            val parsed = LookCode.decode(LookCode.file(mix), data, "my-1")!!
+            assertEquals(look.id, parsed, LookCode.decode(LookCode.encode(mix), data, "my-1"))
+            assertEquals(look.era, parsed.era)
+            assertEquals(.63f, Recipe().load(parsed).strength, 0f)
+            assertEquals(look.id, look.params, parsed.params)
+        }
+    }
+
     @Test fun `resolves recipes exactly like the browser lab`() {
         val cases = parse(File(engineDir, "fixtures/resolve.json").readText())
         for (c in cases["resolve"]!!.jsonArray) {

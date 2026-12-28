@@ -1,6 +1,7 @@
 package app.shoegaze
 
 import android.graphics.Bitmap
+import app.shoegaze.data.Photos
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -26,8 +27,8 @@ class LooksOnPhoneTest {
     private val data = EngineData.load(app.assets)
     private val failed = mutableListOf<Throwable>()
     private val stage = GlStage(data, "test") { failed += it }
-    private fun sample() = InstrumentationRegistry.getInstrumentation().context.assets.open("sample.jpg").use(BitmapFactory::decodeStream)
-    private fun recipe(look: String) = Recipe(look, params = mapOf("frame" to listOf(0f), "date_on" to listOf(0f)), photo = mapOf("crop" to listOf(0.27f, 0.02f, 0.44f, 0.66f)))
+    private fun sample(file: String = "sample") = InstrumentationRegistry.getInstrumentation().context.assets.open("$file.jpg").use(BitmapFactory::decodeStream)
+    private fun recipe(look: String, crop: List<Float>) = Recipe(look, params = mapOf("frame" to listOf(0f), "date_on" to listOf(0f)), photo = mapOf("crop" to crop))
 
     private fun gap(a: Bitmap, b: Bitmap): Float {
         assertTrue("sizes ${a.width}x${a.height} and ${b.width}x${b.height}", a.width == b.width && a.height == b.height)
@@ -37,10 +38,21 @@ class LooksOnPhoneTest {
     }
 
     @Test fun everyLookMatchesTheLab() = runBlocking {
-        stage.setBitmap(sample())
+        val scenes = InstrumentationRegistry.getInstrumentation().context.assets.open("scenes.json").bufferedReader().use {
+            org.json.JSONObject(it.readText())
+        }
+        var active = ""
+        var crop = emptyList<Float>()
         val sheet = Bitmap.createBitmap(10 * 150, (data.looks.size + 9) / 10 * 200, Bitmap.Config.ARGB_8888); val c = Canvas(sheet); val p = Paint(Paint.FILTER_BITMAP_FLAG); val off = mutableListOf<String>()
         data.looks.forEachIndexed { i, l ->
-            val mine = stage.export(data.resolve(recipe(l.id)), 300); val theirs = app.assets.open("thumbs/${l.id}.webp").use(BitmapFactory::decodeStream)
+            val file = scenes.optString(l.cat, "sample")
+            if (file != active) {
+                val source = sample(file)
+                crop = Photos.cropFor(1f, source.width, source.height)
+                stage.setBitmap(source)
+                active = file
+            }
+            val mine = stage.export(data.resolve(recipe(l.id, crop)), 300); val theirs = app.assets.open("thumbs/${l.id}.webp").use(BitmapFactory::decodeStream)
             val g = gap(mine, theirs); Log.i("ShoegazeTest", "${l.id} $g"); if (g > 12f) off += "${l.id} %.1f".format(g)
             c.drawBitmap(mine, null, android.graphics.Rect(i % 10 * 150, i / 10 * 200, i % 10 * 150 + 148, i / 10 * 200 + 198), p)
         }
@@ -60,7 +72,18 @@ class LooksOnPhoneTest {
     }
 
     @Test fun fullSizeExport() = runBlocking {
-        stage.setBitmap(Bitmap.createScaledBitmap(sample(), 3072, 4096, true)); val b = stage.export(data.resolve(Recipe("shoegaze")), 4096)
-        assertTrue("${b.width}x${b.height}", maxOf(b.width, b.height) == 4096); assertTrue("$failed", failed.isEmpty())
+        // Exercise the actual large-print upload and strip readback with a
+        // partial final strip. The legacy cap would shrink this to 4096 px.
+        val source = Bitmap.createScaledBitmap(sample(), 3462, 4616, true)
+        val print = stage.develop(source, null, null, data.resolve(Recipe("shoegaze")), maxOf(source.width, source.height))
+        try {
+            assertTrue("${print.width}x${print.height}", print.width == 3462 && print.height == 4616)
+            val colours = (0 until print.height step 256).map { print.getPixel(print.width / 2, it) }
+            assertTrue("readback strips must differ", colours.distinct().size > 6)
+            assertTrue("$failed", failed.isEmpty())
+        } finally {
+            print.recycle()
+            stage.close()
+        }
     }
 }

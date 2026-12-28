@@ -58,23 +58,29 @@ fun RollScreen(data: EngineData, shots: List<Shot>, busy: Set<String>, canPaste:
     LaunchedEffect(seen) { picked = picked.filter { id -> seen.any { it.id == id } }.toSet() }
     androidx.activity.compose.BackHandler(picked.isNotEmpty()) { picked = emptySet() }
     Column(Modifier.fillMaxSize().background(Panel.Black).safeDrawingPadding()) {
-        if (picked.isEmpty()) TopBar("Your photos", "Back to camera", a.back, Glyphs.Camera) { Key(Glyphs.Add, "Add photos from your gallery", a.import) }
+        if (picked.isEmpty()) TopBar("Your photos", "Back to camera", a.back, Glyphs.Camera) { Key(Glyphs.Add, "Add photos from your gallery", a.import, Modifier.clip(CircleShape).background(Panel.Raise), tint = accent.colour) }
         else TopBar("${picked.size} picked", "Clear selection", { picked = emptySet() }, Glyphs.Close) {
             Key(Glyphs.Share, "Share picked", { a.share(picked) }); Key(Glyphs.Bin, "Delete picked", { asking = true })
         }
         if (shots.isEmpty()) Column(Modifier.fillMaxSize().dots().padding(32.dp), Arrangement.Center) {
             Text("No photos yet", style = Type.Hero); Gap(8.dp)
             Text("Take a photo, or add some you already have. You can change the look on any of them later.", color = Panel.Dim); Gap(20.dp)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { Pill("Open camera", a.back, strong = true); Pill("Add photos", a.import) }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { Pill("Open camera", a.back, strong = true); Pill("Add photos", a.import) }
         } else {
-            Tabs(Pile.entries.map { it to it.label }, pile, { view.tick(); onPile(it) })
+            Picks(Pile.entries.map { it to it.label }, pile, { view.tick(); onPile(it) }, Modifier.padding(top = 6.dp), pad = EDGE)
             if (seen.isEmpty()) Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) { Text(pile.none, color = Panel.Dim) }
             else BoxWithConstraints(Modifier.weight(1f)) {
                 val across = maxWidth - EDGE * 2; val shapes by produceState(emptyMap<String, Float>(), shots) { value = withContext(Dispatchers.IO) { shots.associate { it.id to shapeOf(it) } } }
                 val laid = remember(days, shapes, across) { days.map { (day, list) -> Triple(day, list[0].takenAt, rows(list, across.value) { shapes[it.id] ?: 0.75f }) } }
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(EDGE), verticalArrangement = Arrangement.spacedBy(GAP)) {
                     for ((day, at, lines) in laid) {
-                        item("day$day") { Text(dayName(at), Modifier.padding(start = 8.dp, top = 14.dp, bottom = 6.dp).semantics { heading() }, style = Type.Strong) }
+                        item("day$day") {
+                            Row(Modifier.fillMaxWidth().padding(start = 3.dp, end = 3.dp, top = 16.dp, bottom = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Text(dayName(at), Modifier.weight(1f).semantics { heading() }, style = Type.Strong)
+                                Text(lines.sumOf { it.shots.size }.toString().padStart(2, '0'), style = Type.Meter, color = Panel.Dim)
+                            }
+                        }
                         items(lines, key = { it.shots[0].id }) { line -> Row(Modifier.animateItem(), Arrangement.spacedBy(GAP)) {
                             for (s in line.shots) key(s.id) { val on = s.id in picked
                                 Print(data, s, on, picked.isNotEmpty(), s.id in busy, accent.colour, Modifier.size(line.tall.dp * line.shape(s), line.tall.dp), Modifier.combinedClickable(onLongClickLabel = "Pick", onLongClick = { view.land(); picked = if (on) picked - s.id else picked + s.id }) { if (picked.isEmpty()) a.open(s) else { view.tick(); picked = if (on) picked - s.id else picked + s.id } })
@@ -113,8 +119,8 @@ private fun Print(data: EngineData, s: Shot, on: Boolean, picking: Boolean, busy
     }
 }
 
-private val EDGE = 6.dp
-private val GAP = 4.dp
+private val EDGE = 12.dp
+private val GAP = 5.dp
 
 /** One row of the wall: photos side by side, all [tall] high. */
 internal class Line<T>(val shots: List<T>, val tall: Float, val shape: (T) -> Float)

@@ -20,7 +20,7 @@ import java.util.Date
 import java.util.Locale
 
 /** One photo: an untouched original plus the recipe for what to do to it. Or one film, which lives in the phone's gallery at [film]. */
-data class Shot(val id: String, val dir: File, val recipe: Recipe, val takenAt: Long, val thumbStamp: Long, val film: String? = null, val starred: Boolean = false, val hasMotion: Boolean = false) {
+data class Shot(val id: String, val dir: File, val recipe: Recipe, val takenAt: Long, val thumbStamp: Long, val film: String? = null, val starred: Boolean = false, val hasMotion: Boolean = false, val output: PhotoOutput = PhotoOutput()) {
     val original get() = File(dir, "original.jpg")
     val thumb get() = File(dir, "thumb.webp")
     /** The other half of a double exposure, when there is one. */
@@ -34,6 +34,7 @@ data class Shot(val id: String, val dir: File, val recipe: Recipe, val takenAt: 
     /** Has a [motion] to play. Known up front so lists needn't ask the disk. */
     val moving get() = hasMotion
     /** Addresses of the copies in the phone's gallery, oldest first. */
+    val originalCopies get() = File(dir, "saved-originals").takeIf { it.exists() }?.readLines().orEmpty()
     val copies get() = File(dir, "saved").takeIf { it.exists() }?.readLines()?.filter { it.isNotBlank() } ?: emptyList()
 }
 
@@ -46,15 +47,20 @@ class Roll(private val root: File) {
         _shots.value = root.listFiles().orEmpty().filter { File(it, "original.jpg").length() > 0 || File(it, "film").exists() }.map { dir ->
             // A damaged recipe costs the edits, never the photo.
             val recipe = runCatching { recipeFromJson(parse(File(dir, "recipe.json").readText())) }.getOrDefault(Recipe())
-            Shot(dir.name, dir, recipe, File(dir, "taken").takeIf { it.exists() }?.readText()?.toLongOrNull() ?: dir.lastModified(), File(dir, "thumb.webp").lastModified(), File(dir, "film").takeIf { it.exists() }?.readText(), File(dir, "star").exists(), File(dir, "motion.mp4").length() > 0)
+            val output = runCatching {
+                val (format, size, quality) = File(dir, "output").readText().split(',')
+                PhotoOutput(PhotoFormat.valueOf(format), PhotoSize.valueOf(size), quality.toInt().coerceIn(1, 100))
+            }.getOrDefault(PhotoOutput())
+            Shot(dir.name, dir, recipe, File(dir, "taken").takeIf { it.exists() }?.readText()?.toLongOrNull() ?: dir.lastModified(), File(dir, "thumb.webp").lastModified(), File(dir, "film").takeIf { it.exists() }?.readText(), File(dir, "star").exists(), File(dir, "motion.mp4").length() > 0, output)
         }.sortedByDescending { it.id }
     }
 
     fun newId() = "${SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date())}-${(100..999).random()}"
     fun dir(id: String) = File(root, id).apply { mkdirs() }
 
-    fun add(id: String, recipe: Recipe, takenAt: Long): Shot {
-        val shot = Shot(id, dir(id), recipe, takenAt, 0, hasMotion = File(dir(id), "motion.mp4").length() > 0)
+    fun add(id: String, recipe: Recipe, takenAt: Long, output: PhotoOutput = PhotoOutput()): Shot {
+        val shot = Shot(id, dir(id), recipe, takenAt, 0, hasMotion = File(dir(id), "motion.mp4").length() > 0, output = output)
+        writeSafely(File(shot.dir, "output"), "${output.format.name},${output.size.name},${output.quality}")
         File(shot.dir, "taken").writeText(takenAt.toString()); write(shot)
         _shots.update { listOf(shot) + it }
         return shot
@@ -99,6 +105,7 @@ class LookBook(private val file: File) {
         _mine.value = runCatching { (o["looks"] as JsonArray).map { lookFromJson(it.jsonObject) } }.getOrDefault(emptyList())
         _stars.value = runCatching { (o["stars"] as JsonArray).map { it.jsonPrimitive.content }.toSet() }.getOrDefault(emptySet())
     }
+    fun replace(l: Look) { _mine.update { list -> list.map { if (it.id == l.id) l else it } }; save() }
     fun add(l: Look) { _mine.update { listOf(l) + it }; save() }
     fun remove(id: String) { _mine.update { l -> l.filter { it.id != id } }; _stars.update { it - id }; save() }
     fun star(id: String) { _stars.update { if (id in it) it - id else it + id }; save() }

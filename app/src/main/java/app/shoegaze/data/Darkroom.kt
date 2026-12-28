@@ -11,6 +11,7 @@ import app.shoegaze.engine.People
 import app.shoegaze.ui.Geometry
 import app.shoegaze.engine.Recipe
 import app.shoegaze.engine.resolve
+import app.shoegaze.engine.lookOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,8 +26,6 @@ import java.util.Calendar
 
 /** Renders finished photos in the background, one at a time so memory stays bounded. */
 class Darkroom(private val context: Context, val data: EngineData, val roll: Roll, private val luts: LutBox, private val people: () -> People, private val keepPlace: () -> Boolean = { false }) {
-    /** Full size, unless the phone is short of memory. */
-    private val full = if (ActivityManager.MemoryInfo().also { context.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }.totalMem < 5_000_000_000) 3072 else 4096
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     /** Ids still being developed. */
     val busy = MutableStateFlow<Set<String>>(emptySet())
@@ -71,34 +70,78 @@ class Darkroom(private val context: Context, val data: EngineData, val roll: Rol
         stage.setSecond(if (shot.second.exists()) Photos.decode(shot.second, minOf(long, 2048)) else null)
     }
 
+    private suspend fun print(shot: Shot): Bitmap {
+        val native = shot.output.size == PhotoSize.Full
+        val bounds = Photos.bounds(shot.original)
+        val longest = maxOf(bounds.outWidth, bounds.outHeight)
+        val device = stage.stillLimit()
+        if (native) {
+            check(longest <= device) { FULL_FAILED }
+            val memory = ActivityManager.MemoryInfo()
+            context.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
+            // One RGBA source plus up to three full-sized half-float render targets.
+            val need = bounds.outWidth.toLong() * bounds.outHeight * 28L
+            check(need < memory.availMem - memory.threshold) { FULL_FAILED }
+        }
+        val values = data.resolve(shot.recipe)
+        var sourceEdge = if (native) longest else minOf(device, PhotoSize.Max.edge)
+        val mask = if (shot.recipe.wantsPeople) peopleIn(shot) else null
+        while (true) {
+            try {
+                val source = Photos.decode(shot.original, sourceEdge)
+                val second = if (shot.second.exists()) Photos.decode(shot.second, 2048) else null
+                return stage.develop(source, second, mask, values, minOf(sourceEdge, shot.output.size.edge))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                if (failure !is IllegalStateException && failure !is OutOfMemoryError) throw failure
+                // Never pass a smaller print off as a full-resolution export.
+                if (native) throw IllegalStateException(FULL_FAILED, failure)
+                sourceEdge = minOf(sourceEdge, shot.output.size.edge) * 3 / 4
+                if (sourceEdge < 1024) throw failure
+            }
+        }
+    }
+
     private suspend fun render(shot: Shot, toGallery: Boolean, to: Uri? = null): Uri? = lock.withLock {
         val values = data.resolve(shot.recipe)
-        var uri: Uri? = null
-        load(shot, if (toGallery) full else THUMB_SOURCE)
-        if (toGallery) {
-            var out: Bitmap? = null; var size = full; var last: Throwable? = null
-            // Big photos can exceed a small GPU. A slightly smaller photo beats none.
-            while (out == null && size >= 2048) {
-                try { out = stage.export(values, size) }
-                catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                catch (e: IllegalStateException) { last = e; size = size * 3 / 4 }
-            }
-            uri = Photos.saveToGallery(context, checkNotNull(out) { last?.message ?: "The photo couldn't be rendered" }, shot.takenAt, shot.original, keepPlace(), shot.motion, File(shot.dir, "motion.at").takeIf { it.exists() }?.readText()?.toLongOrNull() ?: 0, to)
-            out.recycle(); if (to == null) roll.saved(shot.id, uri.toString())
-        }
+        // The roll stays usable even if this GPU cannot develop a native print.
+        load(shot, THUMB_SOURCE)
         val seen = stage.export(values, VIEW); val half = File(shot.dir, "view.tmp")
-        half.outputStream().use { seen.compress(Bitmap.CompressFormat.JPEG, 90, it) }; half.renameTo(shot.view); seen.recycle()
-        val small = stage.export(values, 480)
+        // Downsample the developed view instead of running every GL pass and reading back twice.
+        val small = try {
+            half.outputStream().use { seen.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            half.renameTo(shot.view)
+            val scale = 480f / maxOf(seen.width, seen.height)
+            if (scale >= 1f) seen else Bitmap.createScaledBitmap(seen,
+                (seen.width * scale + .5f).toInt().coerceAtLeast(1),
+                (seen.height * scale + .5f).toInt().coerceAtLeast(1), true).also {
+                    if (it !== seen) seen.recycle()
+                }
+        } catch (e: Throwable) { seen.recycle(); throw e }
         val temp = File(shot.dir, "thumb.tmp")
         @Suppress("DEPRECATION")
         val format = if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.WEBP
-        temp.outputStream().use { small.compress(format, 84, it) }
-        temp.renameTo(shot.thumb); small.recycle()
+        try { temp.outputStream().use { small.compress(format, 84, it) } }
+        finally { small.recycle() }
+        temp.renameTo(shot.thumb)
         roll.thumbReady(shot.id)
-        uri
+        if (!toGallery) return@withLock null
+
+        val out = print(shot)
+        try {
+            val at = File(shot.dir, "motion.at").takeIf { it.exists() }?.readText()?.toLongOrNull() ?: 0
+            val uri = Photos.saveToGallery(context, out, shot.takenAt, shot.original, keepPlace(), shot.motion, at, to, shot.output, data.lookOf(shot.recipe).name)
+            if (to == null) roll.saved(shot.id, uri.toString())
+            uri
+        } finally { out.recycle() }
     }
 
-    private companion object { const val THUMB_SOURCE = 1600; const val VIEW = 1600 }
+    private companion object {
+        const val THUMB_SOURCE = 1600
+        const val VIEW = 1600
+        const val FULL_FAILED = "Full-size processing unavailable. Save the original from Details or choose a smaller export."
+    }
 }
 
 fun bytes(m: FloatArray) = ByteArray(m.size) { (m[it] * 255f + 0.5f).toInt().toByte() }

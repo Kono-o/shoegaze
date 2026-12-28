@@ -30,6 +30,7 @@ class GlStage(private val data: EngineData, name: String, private val luts: (Str
     private var owner: Surface? = null
     private var film: EGLSurface = EGL14.EGL_NO_SURFACE // the video encoder, while recording
     private var filmClock: (Long) -> Long? = { it }
+    private var filmDegrees = 0
     private var filmW = 0
     private var filmH = 0
     private var engine: GlEngine? = null
@@ -129,11 +130,11 @@ class GlStage(private val data: EngineData, name: String, private val luts: (Str
     fun setSecond(b: Bitmap?) = post { try { engine!!.setSecond(b) } finally { b?.recycle() }; if (camera == null) draw() }
 
     /** Sends live frames to [surface] too, until [stopFilm]. [clock] says when each belongs, or null to skip it. [live] false leaves the viewfinder as it was. */
-    fun startFilm(surface: Surface, w: Int, h: Int, live: Boolean = true, clock: (Long) -> Long? = { it }) = post {
+    fun startFilm(surface: Surface, w: Int, h: Int, live: Boolean = true, degrees: Int = 0, clock: (Long) -> Long? = { it }) = post {
         endFilm()
         film = EGL14.eglCreateWindowSurface(display, config, surface, intArrayOf(EGL14.EGL_NONE), 0)
         check(film != EGL14.EGL_NO_SURFACE) { "This phone can't record with looks" }
-        filmW = w; filmH = h; filmClock = clock
+        filmW = w; filmH = h; filmDegrees = degrees; filmClock = clock
         if (live) { liveLong = minOf(maxOf(w, h), FILM_MAX); slow = 0f }
     }
     /** Returns once the last frame has been handed over, so the encoder can be closed. */
@@ -192,14 +193,43 @@ class GlStage(private val data: EngineData, name: String, private val luts: (Str
         if (seen) { e.present(t, viewW, viewH, fill, clear, aids = camera != null); EGL14.eglSwapBuffers(display, window) }
         if (filming) {
             val at = filmClock(System.nanoTime())
-            if (at != null) { current(film); e.present(t, filmW, filmH, true, BLACK); EGLExt.eglPresentationTimeANDROID(display, film, at); EGL14.eglSwapBuffers(display, film) }
+            if (at != null) { current(film); e.present(t, filmW, filmH, true, BLACK, degrees = filmDegrees); EGLExt.eglPresentationTimeANDROID(display, film, at); EGL14.eglSwapBuffers(display, film) }
+        }
+    }
+
+    /** The background developer owns this context exclusively. Surface upload
+     * errors must reach the export caller before a previous texture can be read. */
+    suspend fun stillLimit() = after { checkNotNull(engine).textureLimit }
+
+    suspend fun develop(source: Bitmap, second: Bitmap?, people: ByteArray?, values: Values, edge: Int) = after {
+        val e = checkNotNull(engine)
+        try {
+            e.setBitmap(source)
+            source.recycle()
+            e.setSecond(second)
+            second?.recycle()
+            e.setPeople(people, People.SIZE)
+            val result = e.render(values, edge)
+            // Discard the input and all intermediate passes before allocating
+            // the CPU copy. A 50 MP half-float texture alone takes 400 MB.
+            e.releaseSource()
+            e.trim(keep = result)
+            e.read(result)
+        } finally {
+            if (!source.isRecycled) source.recycle()
+            if (second != null && !second.isRecycled) second.recycle()
+            e.releaseSource()
+            e.setSecond(null)
+            e.trim()
         }
     }
 
     /** Full-quality render of the loaded still. */
-    suspend fun export(v: Values, maxLong: Int): Bitmap = suspendCancellableCoroutine { c ->
+    suspend fun export(v: Values, maxLong: Int, liveThumbnail: Boolean = false): Bitmap = suspendCancellableCoroutine { c ->
         val queued = handler.post {
+            if (!c.isActive) return@post
             val r = runCatching {
+                if (liveThumbnail) check(camera != null && hasPicture) { "Waiting for the camera" }
                 val e = checkNotNull(engine) { "The film engine did not start on this phone" }
                 try { e.read(e.render(v, maxLong)) } finally { if (maxLong > STILL_MAX) e.trim() }
             }

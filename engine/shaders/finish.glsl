@@ -6,6 +6,7 @@ uniform sampler2D u_tex2;   // 256x1 curves: r,g,b with master baked in
 uniform sampler3D u_tex3;   // imported .cube LUT
 uniform float u_mask_show;
 uniform float u_lut_size, u_lut_amount, u_lut_input, u_wide;
+uniform float u_screen_type, u_screen_mix, u_screen_pitch;
 uniform float u_mirror, u_pixelate, u_split, u_glitch, u_halftone, u_dots, u_duotone, u_crt, u_edges;
 uniform float u_print_c, u_print_m, u_print_y, u_density, u_rich, u_bleach, u_skin, u_chem, u_flicker, u_tick;
 uniform float u_bits, u_dither, u_palette, u_hue;
@@ -227,6 +228,33 @@ void main() {
   c = u_vignette >= 0.0 ? toSrgb(toLinear(max(c, 0.0)) * exp2(-2.6 * u_vignette * vig * vig))
                         : mix(c, vec3(1.0), -u_vignette * vig * 0.8);
 
+  // Procedural screens stay registered to the photograph at every export size.
+  if (u_screen_type > 0.5 && u_screen_mix > 0.0) {
+    float cells = min(shortPx * 0.25, mix(230.0, 36.0, u_screen_pitch));
+    vec2 q = suv * per * cells;
+    float y = clamp(lum(c), 0.0, 1.0);
+    float aa = max(0.012, cells / shortPx);
+    vec3 ink;
+    if (u_screen_type < 1.5) {
+      vec2 lines = abs(fract(vec2(q.x + q.y, q.x - q.y) * 0.7071) - 0.5);
+      vec2 width = 0.48 * clamp(vec2(1.0 - y, 0.52 - y) * 1.5, 0.0, 1.0);
+      vec2 paper = smoothstep(width - aa, width + aa, lines);
+      ink = mix(vec3(0.065,0.07,0.11), vec3(1.0,0.957,0.84), paper.x * paper.y);
+    } else if (u_screen_type < 2.5) {
+      vec3 triad = 1.0 + 0.86 * cos(6.2831853 * (q.x + vec3(0.0,0.3333,0.6667)));
+      ink = c * triad * (0.91 + 0.18 * cos(q.y * 6.2831853));
+    } else if (u_screen_type < 3.5) {
+      vec2 centre = 0.5 + 0.26 * noise3(floor(q), 39u).xy;
+      float radius = 0.65 * sqrt(1.0 - y);
+      float paper = smoothstep(radius - aa, radius + aa, length(fract(q) - centre));
+      ink = mix(vec3(0.08,0.055,0.105), vec3(1.0,0.96,0.91), paper);
+    } else {
+      float h = y * mix(24.0, 4.0, u_screen_pitch);
+      float edge = abs(fract(h + 0.5) - 0.5);
+      ink = mix(vec3(0.96,1.0,0.76), c * 0.5, smoothstep(0.02, 0.08 + min(0.22, fwidth(h)), edge));
+    }
+    c = mix(c, ink, u_screen_mix);
+  }
   if (u_halftone > 0.0) {                      // four-colour print on newsprint
     vec2 q = suv * per * mix(190.0, 60.0, u_dots); vec3 ink = 1.0 - clamp(c, 0.0, 1.0);
     float k = min(ink.r, min(ink.g, ink.b)) * 0.8; ink -= k;

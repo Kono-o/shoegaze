@@ -97,10 +97,22 @@ open class MainActivity : ComponentActivity() {
                 model.meters.turn = when (model.rotation) { Surface.ROTATION_90 -> 90; Surface.ROTATION_270 -> -90; Surface.ROTATION_180 -> 180; else -> 0 }
             }
         }
-        if (savedInstanceState == null) arrive(intent)
-        setContent { ShoegazeTheme(model.cam.settings.accent) { Root(model, this) } }
+        if (savedInstanceState == null) {
+            model.startWelcome(this !is LockActivity && this !is CaptureActivity && intent.action == Intent.ACTION_MAIN)
+            arrive(intent)
+        }
+        setContent {
+            val settings = model.cam.settings
+            CompositionLocalProvider(LocalBadge provides settings.badge) {
+                ShoegazeTheme(settings.accent) { Root(model, this) }
+            }
+        }
     }
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); arrive(intent) }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action != Intent.ACTION_MAIN) model.startWelcome(false)
+        arrive(intent)
+    }
 
     /** Opened from a share sheet, a shortcut or one of the phone's own camera buttons. */
     protected open fun arrive(i: Intent?) {
@@ -127,13 +139,15 @@ open class MainActivity : ComponentActivity() {
     override fun dispatchTouchEvent(e: MotionEvent): Boolean { if (e.actionMasked == MotionEvent.ACTION_DOWN) touched = SystemClock.elapsedRealtime(); return super.dispatchTouchEvent(e) }
     override fun onStart() {
         super.onStart(); tilt.enable(); touched = SystemClock.elapsedRealtime()
+        // A denied permission may have been changed in Android settings.
+        model.permitted(model.allowed(Manifest.permission.CAMERA))
         if (model.lockedSince != null && !getSystemService(KeyguardManager::class.java).isKeyguardLocked) model.lockedSince = null
         (sensors.getDefaultSensor(Sensor.TYPE_GRAVITY) ?: sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER))?.let { sensors.registerListener(gravity, it, SensorManager.SENSOR_DELAY_UI) }
     }
     override fun onStop() { super.onStop(); tilt.disable(); sensors.unregisterListener(gravity); model.pause() }
 
     private fun volume(code: Int) = code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN
-    private fun ours(code: Int) = model.place == Place.Camera && model.cam.permitted && !model.picking && (code == KeyEvent.KEYCODE_CAMERA || volume(code) && model.cam.settings.keys != Keys.Volume)
+    private fun ours(code: Int) = model.place == Place.Camera && model.cam.permitted && !model.welcoming && !model.picking && (code == KeyEvent.KEYCODE_CAMERA || volume(code) && model.cam.settings.keys != Keys.Volume)
     override fun onKeyDown(code: Int, e: KeyEvent): Boolean {
         if (!ours(code)) return super.onKeyDown(code, e)
         touched = SystemClock.elapsedRealtime()
@@ -167,7 +181,7 @@ class CaptureActivity : MainActivity() {
         @Suppress("DEPRECATION") val to = i.getParcelableExtra<Uri>(MediaStore.EXTRA_OUTPUT)
         model.order = Order(film, to, i.getIntExtra(MediaStore.EXTRA_DURATION_LIMIT, 0) * 1000L, film && i.getIntExtra(MediaStore.EXTRA_VIDEO_QUALITY, 1) == 0)
         model.onFilled = { uri, small -> setResult(RESULT_OK, Intent().apply { if (uri != null) { data = uri; addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }; if (small != null) putExtra("data", small) }); finish() }
-        if (savedInstanceState == null) model.setCamera(model.cam.copy(mode = if (film) Mode.Video else Mode.Photo, asked = true, front = i.getIntExtra("android.intent.extras.CAMERA_FACING", 0) == 1))
+        if (savedInstanceState == null) model.setCamera(model.cam.copy(mode = if (film) Mode.Video else Mode.Photo, asked = true, smallVideo = model.order?.small == true, front = i.getIntExtra("android.intent.extras.CAMERA_FACING", 0) == 1))
         super.onCreate(savedInstanceState)
     }
     override fun arrive(i: Intent?) {}
@@ -184,6 +198,10 @@ private fun Root(m: AppModel, home: MainActivity) {
     LaunchedEffect(trouble) { trouble?.let { m.say(it); m.darkroom.errors.value = null } }
     LaunchedEffect(notice) { if (notice != null) { delay(if (notice?.key != null) 6000 else 3200); m.notice.value = null } }
     val pick = rememberLauncherForActivityResult(PickMultipleVisualMedia(50)) { if (it.isNotEmpty()) m.import(it) }
+    val openLook = rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) {
+        if (it != null) m.readLook(it)
+    }
+    val savePreset = rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")) { m.writeLook(it) }
     val pickLut = rememberLauncherForActivityResult(OpenMultipleDocuments()) { if (it.isNotEmpty()) m.addLuts(it) }
     val luts by m.luts.all.collectAsStateWithLifecycle()
     val write = rememberLauncherForActivityResult(RequestPermission()) { ok -> if (!ok) m.say("Allow storage so photos can reach your gallery") }
@@ -208,78 +226,103 @@ private fun Root(m: AppModel, home: MainActivity) {
     val update by m.updater.step.collectAsStateWithLifecycle()
     val allowInstall = rememberLauncherForActivityResult(StartActivityForResult()) { (m.updater.step.value as? UpdateStep.NeedsPermission)?.let { s -> if (ctx.packageManager.canRequestPackageInstalls()) m.updater.install(s.release) } }
 
+    if (m.welcoming) {
+        Welcome(m.data, sign = { author, mark ->
+            val initials = creditInitials(author)
+            m.setCamera(m.cam.copy(settings = m.cam.settings.copy(author = author, initials = initials, watermark = mark)))
+        }, skip = { m.finishWelcome(null) }, start = { look ->
+            m.finishWelcome(look)
+            asked = true
+            askCamera.launch(Manifest.permission.CAMERA)
+        }, editPhoto = {
+            m.finishWelcome(null)
+            m.place = Place.Photos
+            home.unlocked { pick.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }
+        })
+        return
+    }
+
+    val source = remember(m.place, m.cam.front, m.cam.lens, m.edit) { Any() }
+    val proofs = remember(source, m.edit?.recipe, m.cam.settings.liveTiles) {
+        if (!m.cam.settings.liveTiles) null else LookPreviews(m.place == Place.Camera, source, m::thumbnail)
+    }
     Box(Modifier.fillMaxSize()) {
-        when (val p = m.place) {
-            Place.Camera -> {
-                val owner = LocalLifecycleOwner.current; val window = home.window
-                LaunchedEffect(m.cam.permitted, m.setup) {
-                    if (m.cam.permitted) runCatching { m.openCamera(owner) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; m.say(it.message ?: "The camera didn't start") }
+        CompositionLocalProvider(LocalPreviews provides proofs) {
+            when (val p = m.place) {
+                Place.Camera -> {
+                    val owner = LocalLifecycleOwner.current; val window = home.window
+                    LaunchedEffect(m.cam.permitted, m.setup) {
+                        if (m.cam.permitted) runCatching { m.openCamera(owner) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; m.say(it.message ?: "The camera didn't start") }
+                    }
+                    DisposableEffect(Unit) { onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); m.closeCamera() } }
+                    val working = m.cam.busy || m.cam.counting > 0 || m.cam.bursting > 0
+                    LaunchedEffect(home.touched, working) { // awake while it's being used, then the phone's own timer takes over
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); if (!working) { delay(120_000); window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+                    }
+                    LaunchedEffect(m.cam.glow) { window.attributes = window.attributes.apply { screenBrightness = if (m.cam.glow) 1f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE } }
+                    LaunchedEffect(Unit) { var n = 0; while (true) { m.meters.activeId = m.rig.activeId; m.meters.aperture = m.rig.aperture; m.meters.iso = m.rig.iso; m.meters.shutter = m.rig.shutter; if (n++ % 12 == 0) m.rest(); delay(400) } }
+                    BackHandler(m.cam.busy) { m.shoot() }
+                    val last = shots.firstOrNull()
+                    // On a tablet or an unfolded phone the camera keeps the proportions of a camera.
+                    BoxWithConstraints(Modifier.fillMaxSize().background(Panel.Black), contentAlignment = Alignment.Center) { Box(Modifier.fillMaxHeight().widthIn(max = maxHeight * 0.7f)) {
+                    CameraScreen(m.data, looks, m.cam.copy(last = last, developing = last?.id in busy), CameraActions(
+                        set = { s ->
+                            if (s.mode == Mode.Video && m.cam.mode != Mode.Video && !m.allowed(Manifest.permission.RECORD_AUDIO)) askSound.launch(Manifest.permission.RECORD_AUDIO)
+                            m.setCamera(s)
+                        },
+                        shoot = { view.land(); m.shoot() }, burst = { if (it) view.land(); m.burst(it) },
+                        roll = { if (last != null) m.place = Place.Viewing(last.id) else home.unlocked { m.place = Place.Photos } }, focus = m.rig::focus, zoom = m::zoom, allow = {
+                            // After a second refusal Android stops asking, so the settings page is the only way left.
+                            if (asked && !home.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) ctx.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${ctx.packageName}".toUri()))
+                            else { asked = true; askCamera.launch(Manifest.permission.CAMERA) }
+                        },
+                        settings = { home.unlocked { m.place = Place.Settings } }, code = { f -> home.unlocked { m.useCode(f) } }, surprise = m::surprise,
+                        star = { m.book.star(it.id) }, preview = m::preview, previewShape = m::previewShape, pause = m::pauseFilm, snap = { view.land(); m.snap() },
+                    ), m.meters, stars, m.picking, { m.picking = it }) { StageView(m.stage, it, fill = true, clear = Color.Black) }
+                    } }
+                    m.offered?.let { s -> Offer(shots.firstOrNull { it.id == s.id } ?: s, m.saving, { m.settle(true) }) { m.settle(false) } }
                 }
-                DisposableEffect(Unit) { onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); m.closeCamera() } }
-                val working = m.cam.busy || m.cam.counting > 0 || m.cam.bursting > 0
-                LaunchedEffect(home.touched, working) { // awake while it's being used, then the phone's own timer takes over
-                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); if (!working) { delay(120_000); window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+                Place.Settings -> {
+                    BackHandler { m.place = Place.Camera }
+                    SettingsScreen(m.cam.settings, BuildConfig.VERSION_NAME, m.cam.can, SettingsActions(back = { m.place = Place.Camera },
+                        set = { s ->
+                            if (s.place && !m.cam.settings.place && !m.allowed(Manifest.permission.ACCESS_COARSE_LOCATION)) askPlace.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                            else m.setCamera(m.cam.copy(settings = s))
+                        }, check = { m.updater.check(asked = true, m::say) }, source = { m.view("https://github.com/Kono-o/shoegaze".toUri(), null) },
+                        choose = { runCatching { ctx.startActivity(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)) }.onFailure { m.say("This phone doesn't let you choose a camera app") } }))
                 }
-                LaunchedEffect(m.cam.glow) { window.attributes = window.attributes.apply { screenBrightness = if (m.cam.glow) 1f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE } }
-                LaunchedEffect(Unit) { var n = 0; while (true) { m.meters.iso = m.rig.iso; m.meters.shutter = m.rig.shutter; if (n++ % 12 == 0) m.rest(); delay(400) } }
-                BackHandler(m.cam.busy) { m.shoot() }
-                val last = shots.firstOrNull()
-                // On a tablet or an unfolded phone the camera keeps the proportions of a camera.
-                BoxWithConstraints(Modifier.fillMaxSize().background(Panel.Black), contentAlignment = Alignment.Center) { Box(Modifier.fillMaxHeight().widthIn(max = maxHeight * 0.7f)) {
-                CameraScreen(m.data, looks, m.cam.copy(last = last, developing = last?.id in busy), CameraActions(
-                    set = { s ->
-                        if (s.mode == Mode.Video && m.cam.mode != Mode.Video && !m.allowed(Manifest.permission.RECORD_AUDIO)) askSound.launch(Manifest.permission.RECORD_AUDIO)
-                        m.setCamera(s)
-                    },
-                    shoot = { view.land(); m.shoot() }, burst = { if (it) view.land(); m.burst(it) },
-                    roll = { if (last != null) m.place = Place.Viewing(last.id) else home.unlocked { m.place = Place.Photos } }, focus = m.rig::focus, zoom = m::zoom, allow = {
-                        // After a second refusal Android stops asking, so the settings page is the only way left.
-                        if (asked && !home.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) ctx.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${ctx.packageName}".toUri()))
-                        else { asked = true; askCamera.launch(Manifest.permission.CAMERA) }
-                    },
-                    settings = { home.unlocked { m.place = Place.Settings } }, code = { f -> home.unlocked { m.useCode(f) } }, surprise = m::surprise,
-                    star = { view.land(); m.book.star(it.id) }, pause = m::pauseFilm, snap = { view.land(); m.snap() },
-                ), m.meters, stars, m.picking, { m.picking = it }) { StageView(m.stage, it, fill = true, clear = Color.Black) }
-                } }
-                m.offered?.let { s -> Offer(shots.firstOrNull { it.id == s.id } ?: s, m.saving, { m.settle(true) }) { m.settle(false) } }
-            }
-            Place.Settings -> {
-                BackHandler { m.place = Place.Camera }
-                SettingsScreen(m.cam.settings, BuildConfig.VERSION_NAME, m.cam.can, SettingsActions(back = { m.place = Place.Camera },
-                    set = { s ->
-                        if (s.place && !m.cam.settings.place && !m.allowed(Manifest.permission.ACCESS_COARSE_LOCATION)) askPlace.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-                        else m.setCamera(m.cam.copy(settings = s))
-                    }, check = { m.updater.check(asked = true, m::say) }, source = { m.view("https://github.com/Kono-o/shoegaze".toUri(), null) },
-                    choose = { runCatching { ctx.startActivity(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)) }.onFailure { m.say("This phone doesn't let you choose a camera app") } }))
-            }
-            Place.Photos -> {
-                BackHandler { m.place = Place.Camera }
-                RollScreen(m.data, shots, busy, m.copied != null, RollActions(back = { m.place = Place.Camera }, open = { m.place = Place.Viewing(it.id) },
-                    import = { home.unlocked { pick.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) } }, delete = { m.delete(it) },
-                    copyEdits = { id -> m.copied = m.roll.find(id)?.recipe; m.say("Edits copied. Pick photos to paste onto.") }, pasteEdits = m::paste, save = { m.saveAll(it) },
-                    share = { ids -> home.unlocked { m.lend(ids) { send(it) } } }), m.pile) { m.pile = it }
-            }
-            is Place.Viewing -> {
-                BackHandler { m.place = Place.Photos }
-                ViewScreen(m.data, shots.filter { m.pile.has(it) || it.id == p.id }, p.id, busy, ViewActions(back = { m.place = Place.Photos }, seeing = { m.seen = it }, star = { m.roll.star(it) }, share = { s -> home.unlocked { m.lend(setOf(s.id)) { send(it) } } },
-                    edit = { s -> home.unlocked { m.open(s) } }, delete = { m.delete(setOf(it)) }, map = { x, y -> home.unlocked { m.view("geo:$x,$y?q=$x,$y".toUri(), null) } }))
-            }
-            is Place.Editing -> {
-                BackHandler { if (m.post != null) m.post = null else m.close() }
-                val e = m.edit ?: return@Box
-                LaunchedEffect(p.id, e.recipe.wantsPeople) { if (e.recipe.wantsPeople) m.meet() }
-                key(p.id) { Box(if (m.post != null) Modifier.clearAndSetSemantics {} else Modifier) { // out of a screen reader's way while covered
-                    EditScreen(e, looks, m.saving, EditActions(back = m::close, save = { m.save() },
-                        share = m::lay, saveLook = m::saveLook, shareLook = m::shareLook, star = { m.book.star(it.id) },
-                        pasteLook = { m.addLook(clipboard.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()) },
-                        deleteLook = { m.book.remove(it.id) }, showing = m.stage::show,
-                        addLut = { pickLut.launch(arrayOf("*/*")) }, deleteLut = { m.luts.remove(it) }), { StageView(m.stage, it, fill = false, clear = Color.Black) }, luts = luts, stars = stars)
-                } }
-                m.post?.let { post ->
-                    val insta = remember { ctx.packageManager.getLaunchIntentForPackage(INSTAGRAM) != null }
-                    PostScreen(post, m.saving, PostActions(back = { m.post = null }, save = { m.savePost(it) }, share = { m.savePost(it) { u -> send(u) } }, instagram = if (insta) { s -> m.savePost(s) { u -> send(u, INSTAGRAM) } } else null))
+                Place.Photos -> {
+                    BackHandler { m.place = Place.Camera }
+                    RollScreen(m.data, shots, busy, m.copied != null, RollActions(back = { m.place = Place.Camera }, open = { m.place = Place.Viewing(it.id) },
+                        import = { home.unlocked { pick.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) } }, delete = { m.delete(it) },
+                        copyEdits = { id -> m.copied = m.roll.find(id)?.recipe; m.say("Edits copied. Pick photos to paste onto.") }, pasteEdits = m::paste, save = { m.saveAll(it) },
+                        share = { ids -> home.unlocked { m.lend(ids) { send(it) } } }), m.pile) { m.pile = it }
                 }
-                m.card?.let { (look, code) -> LookCard(look, code, { share(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "${look.name}, a look for Shoegaze:\n$code"), "Share look") }) { m.card = null } }
+                is Place.Viewing -> {
+                    BackHandler { m.place = Place.Photos }
+                    ViewScreen(m.data, shots.filter { m.pile.has(it) || it.id == p.id }, p.id, busy, ViewActions(back = { m.place = Place.Photos }, seeing = { m.seen = it }, star = { m.roll.star(it) }, share = { s -> home.unlocked { m.lend(setOf(s.id)) { send(it) } } },
+                        original = { s -> home.unlocked { m.saveOriginal(s) } },
+                        edit = { s -> home.unlocked { m.open(s) } }, delete = { m.delete(setOf(it)) }, map = { x, y -> home.unlocked { m.view("geo:$x,$y?q=$x,$y".toUri(), null) } }))
+                }
+                is Place.Editing -> {
+                    BackHandler { if (m.post != null) m.post = null else m.close() }
+                    val e = m.edit ?: return@CompositionLocalProvider
+                    LaunchedEffect(p.id, e.recipe.wantsPeople) { if (e.recipe.wantsPeople) m.meet() }
+                    key(p.id) { Box(if (m.post != null) Modifier.clearAndSetSemantics {} else Modifier) { // out of a screen reader's way while covered
+                        EditScreen(e, looks, m.saving, EditActions(back = m::close, save = { m.save() },
+                            share = m::lay, saveLook = m::saveLook, updateLook = m::updateLook, shareLook = m::shareLook, star = { m.book.star(it.id) },
+                            importLook = { openLook.launch(arrayOf("application/json", "text/*", "application/octet-stream")) },
+                            exportLook = { m.prepareLook()?.let { savePreset.launch(it) } },
+                            pasteLook = { m.addLook(clipboard.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()) },
+                            deleteLook = { m.book.remove(it.id) }, showing = m.stage::show,
+                            addLut = { pickLut.launch(arrayOf("*/*")) }, deleteLut = { m.luts.remove(it) }), { StageView(m.stage, it, fill = false, clear = Color.Black) }, luts = luts, stars = stars)
+                    } }
+                    m.post?.let { post ->
+                        val insta = remember { ctx.packageManager.getLaunchIntentForPackage(INSTAGRAM) != null }
+                        PostScreen(post, m.saving, PostActions(back = { m.post = null }, save = { m.savePost(it) }, share = { m.savePost(it) { u -> send(u) } }, instagram = if (insta) { s -> m.savePost(s) { u -> send(u, INSTAGRAM) } } else null))
+                    }
+                    m.card?.let { (look, code) -> LookCard(look, code, { share(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "${look.name}, a look for Shoegaze:\n$code"), "Share look") }) { m.card = null } }
+                }
             }
         }
         UpdatePrompt(update, UpdateActions(m.updater::install, m.updater::later, m.updater::skip, { allowInstall.launch(m.updater.permissionPage()) }))

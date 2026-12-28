@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -71,13 +72,21 @@ fun LookHead(edit: Edit, looks: List<Look>, a: EditActions, stars: Set<String>, 
         @Composable fun line(icon: ImageVector, label: String, note: String, danger: Boolean = false, go: () -> Unit) = Row(Modifier.fillMaxWidth().clip(PrintShape).clickable(role = Role.Button) { more = false; go() }.heightIn(min = 58.dp).padding(vertical = 8.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
             Icon(icon, null, tint = if (danger) Panel.Red else Panel.Ink); Column { Text(label, color = if (danger) Panel.Red else Panel.Ink); Text(note, color = Panel.Dim, style = Type.Small) }
         }
-        line(Glyphs.Add, "Save as my look", "Keeps these settings under a name of your own.") { naming = true }
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+        if (look.mine && looks.any { it.id == look.id }) line(Glyphs.Check, "Update my look", "Keep these edits for future photos.", go = a.updateLook)
+        line(Glyphs.Add, "Remix & save", "Save a separate copy with your adjustments.") { naming = true }
+        line(Glyphs.Whole, "Start from scratch", "Clear the look and colour edits. Keep crop and masks.") {
+            edit.step(app.shoegaze.engine.Recipe(photo = edit.recipe.photo, strokes = edit.recipe.strokes))
+        }
+        line(Glyphs.Film, "Import preset", "Open a Shoegaze JSON file or saved code.", go = a.importLook)
+        line(Glyphs.Picture, "Export preset", "Save these settings as JSON. LUT files stay local.", go = a.exportLook)
         line(Glyphs.Share, "Share look", "As a QR code or a line of text.", go = a.shareLook)
         line(Glyphs.Check, "Paste look", "Adds a look someone sent you.", go = a.pasteLook)
         if (look.mine && looks.any { it.id == look.id }) line(Glyphs.Bin, "Delete look", "Photos already using it keep it.", danger = true) { dropping = true }
+        }
     }
     if (naming) {
-        var name by remember { mutableStateOf("") }
+        var name by remember { mutableStateOf(if (look.id == "clean") "" else (look.name.take(23) + " copy")) }
         Card("Name this look", { naming = false }, { CardKey("Cancel") { naming = false }; Pill("Save look", { a.saveLook(name.trim()); naming = false }, strong = true, enabled = name.isNotBlank()) }) {
             BasicTextField(name, { name = it.take(28) }, Modifier.fillMaxWidth().clip(PillShape).background(Panel.Black).padding(horizontal = 18.dp, vertical = 14.dp).semantics { contentDescription = "Look name" }, textStyle = Type.Body.copy(color = Panel.Ink), singleLine = true,
                 cursorBrush = SolidColor(LocalAccent.current.colour))

@@ -27,6 +27,16 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36])
 class ToolsTest {
+    @Test fun landscapeEncoderUsesUprightPixels() {
+        for (turn in listOf(android.view.Surface.ROTATION_90, android.view.Surface.ROTATION_270)) {
+            val angle = uprightDegrees(turn)
+            assertEquals(1920 to 1080, FilmPlan(9f / 16, degrees = angle).encodedSize)
+            assertEquals(3840 to 2160, FilmPlan(9f / 16, short = 2160, degrees = angle).encodedSize)
+            assertEquals(1440 to 1080, FilmPlan(.75f, degrees = angle).encodedSize)
+        }
+        assertEquals(1080 to 1920, FilmPlan(9f / 16, degrees = 0).encodedSize)
+    }
+
     private fun near(a: List<Float>, b: List<Float>, by: Float = 1e-4f) { assertEquals(a.size, b.size); a.zip(b).forEachIndexed { i, (x, y) -> assertEquals("item $i", x, y, by) } }
 
     private fun BrushRaster.at(all: List<java.nio.ByteBuffer?>, x: Float, y: Float, area: Int) = all[area / 4]?.let { it.get(((y * h).toInt() * w + (x * w).toInt()) * 4 + area % 4).toInt() and 255 } ?: 0

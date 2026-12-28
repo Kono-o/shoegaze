@@ -144,7 +144,13 @@ class GlEngine(private val data: EngineData, private val luts: (String) -> Lut? 
         Matrix.multiplyMM(srcMatrix, 0, m, 0, flip, 0)
     }
 
-    private fun releaseSource() { if (srcTex != 0) glDeleteTextures(1, intArrayOf(srcTex), 0); srcTex = 0 }
+    val textureLimit: Int by lazy {
+        val size = IntArray(1)
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, size, 0)
+        size[0]
+    }
+
+    fun releaseSource() { if (srcTex != 0) glDeleteTextures(1, intArrayOf(srcTex), 0); srcTex = 0 }
 
     private fun sizeFor(v: Values, maxLong: Int): Size {
         val turned = v.f("rot90").roundToInt() % 2 == 1
@@ -240,22 +246,26 @@ class GlEngine(private val data: EngineData, private val luts: (String) -> Lut? 
     }
 
     /** Draws a finished picture into the current window surface, centred. */
-    fun present(t: Target, viewW: Int, viewH: Int, fill: Boolean, clear: FloatArray, aids: Boolean = false) {
+    fun present(t: Target, viewW: Int, viewH: Int, fill: Boolean, clear: FloatArray, aids: Boolean = false, degrees: Int = 0) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0)
         glViewport(0, 0, viewW, viewH)
         glClearColor(clear[0], clear[1], clear[2], 1f); glClear(GL_COLOR_BUFFER_BIT)
-        val a = viewW.toFloat() / t.w; val b = viewH.toFloat() / t.h
+        val sideways = degrees % 180 != 0
+        val srcWidth = if (sideways) t.h else t.w
+        val srcHeight = if (sideways) t.w else t.h
+        val a = viewW.toFloat() / srcWidth; val b = viewH.toFloat() / srcHeight
         val s = if (fill) max(a, b) else min(a, b)
-        val w = (t.w * s).roundToInt(); val h = (t.h * s).roundToInt()
+        val w = (srcWidth * s).roundToInt(); val h = (srcHeight * s).roundToInt()
         glViewport((viewW - w) / 2, (viewH - h) / 2, w, h)
-        copy(t, flip = true, toSrgb = wide, argb = false, aids = aids)
+        copy(t, flip = true, toSrgb = wide, argb = false, aids = aids, degrees = degrees)
     }
 
-    private fun copy(t: Target, flip: Boolean, toSrgb: Boolean, argb: Boolean, aids: Boolean = false) {
+    private fun copy(t: Target, flip: Boolean, toSrgb: Boolean, argb: Boolean, aids: Boolean = false, degrees: Int = 0) {
         val p = program("present", false)
         fun flag(name: String, on: Boolean) = glUniform1f(p.uniforms.getValue(name).loc, if (on) 1f else 0f)
         glUseProgram(p.id); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, t.tex)
         glUniform1i(p.uniforms.getValue("u_tex0").loc, 0)
+        glUniform1i(p.uniforms.getValue("u_turn").loc, degrees / 90)
         flag("u_flipY", flip); flag("u_wide", toSrgb); flag("u_argb", argb); flag("u_zebra", aids && zebra); flag("u_peak", aids && peak)
         glUniform1f(p.uniforms.getValue("u_time").loc, frame % 60 / 60f)
         glDrawArrays(GL_TRIANGLES, 0, 3)
@@ -264,22 +274,36 @@ class GlEngine(private val data: EngineData, private val luts: (String) -> Lut? 
     /** Copies a finished picture off the GPU, a strip at a time so there is never a second full copy in memory. */
     fun read(t: Target): Bitmap {
         val out = Bitmap.createBitmap(t.w, t.h, Bitmap.Config.ARGB_8888, false)
-        // Half-float targets can't be read as bytes on every phone, so go through an 8-bit one.
-        val tex = texture(t.w, t.h, GL_RGBA8); val f = IntArray(1)
-        glGenFramebuffers(1, f, 0); glBindFramebuffer(GL_FRAMEBUFFER, f[0])
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0)
-        glViewport(0, 0, t.w, t.h)
-        copy(t, flip = false, toSrgb = false, argb = true)
-        val rows = min(256, t.h); val row = IntArray(t.w * rows)
-        val buf = ByteBuffer.allocateDirect(t.w * rows * 4).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer()
-        glPixelStorei(GL_PACK_ALIGNMENT, 4)
-        for (y in 0 until t.h step rows) {
-            val n = min(rows, t.h - y)
-            buf.clear(); glReadPixels(0, y, t.w, n, GL_RGBA, GL_UNSIGNED_BYTE, buf)
-            buf.get(row, 0, t.w * n); out.setPixels(row, 0, t.w, 0, y, t.w, n)
+        // Convert half-float to bytes one strip at a time. Moving the viewport
+        // keeps sampling at the original pixel centres, including the last strip.
+        val rows = min(256, t.h)
+        val tex = texture(t.w, rows, GL_RGBA8)
+        val f = IntArray(1)
+        try {
+            glGenFramebuffers(1, f, 0)
+            glBindFramebuffer(GL_FRAMEBUFFER, f[0])
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0)
+            checkGl("prepare readback")
+            val row = IntArray(t.w * rows)
+            val buf = ByteBuffer.allocateDirect(t.w * rows * 4).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer()
+            glPixelStorei(GL_PACK_ALIGNMENT, 4)
+            for (y in 0 until t.h step rows) {
+                val n = min(rows, t.h - y)
+                glViewport(0, -y, t.w, t.h)
+                copy(t, flip = false, toSrgb = false, argb = true)
+                buf.clear()
+                glReadPixels(0, 0, t.w, n, GL_RGBA, GL_UNSIGNED_BYTE, buf)
+                buf.get(row, 0, t.w * n)
+                out.setPixels(row, 0, t.w, 0, y, t.w, n)
+            }
+            checkGl("read back")
+        } catch (e: Throwable) {
+            out.recycle()
+            throw e
+        } finally {
+            glDeleteFramebuffers(1, f, 0)
+            glDeleteTextures(1, intArrayOf(tex), 0)
         }
-        glDeleteFramebuffers(1, f, 0); glDeleteTextures(1, intArrayOf(tex), 0)
-        checkGl("read back")
         // Label after filling: setPixels would otherwise convert the numbers.
         if (wide && Build.VERSION.SDK_INT >= 29) out.setColorSpace(ColorSpace.get(ColorSpace.Named.DISPLAY_P3))
         return out
@@ -318,9 +342,14 @@ class GlEngine(private val data: EngineData, private val luts: (String) -> Lut? 
     }
 
     /** Frees the large textures an export leaves behind. */
-    fun trim() {
-        pool.forEach { glDeleteTextures(1, intArrayOf(it.tex), 0); glDeleteFramebuffers(1, intArrayOf(it.fbo), 0) }
-        pool.clear()
+    fun trim(keep: Target? = null) {
+        pool.removeAll { t ->
+            if (t === keep) false else {
+                glDeleteTextures(1, intArrayOf(t.tex), 0)
+                glDeleteFramebuffers(1, intArrayOf(t.fbo), 0)
+                true
+            }
+        }
     }
 
     private fun acquire(w: Int, h: Int): Target {

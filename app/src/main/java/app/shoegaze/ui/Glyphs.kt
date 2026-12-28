@@ -16,6 +16,24 @@ private fun glyph(name: String, vararg strokes: String, solid: String? = null) =
 private fun ring(x: Float, y: Float, r: Float) = "M${x - r} $y A$r $r 0 1 0 ${x + r} $y A$r $r 0 1 0 ${x - r} $y Z"
 
 object Glyphs {
+    val Speaker = glyph("speaker", "M3 9H7L12 5V19L7 15H3Z M15 9Q18 12 15 15 M18 6Q24 12 18 18")
+    val Vibrate = glyph("vibrate", "M8 5H16V19H8Z M5 7V17 M19 7V17 M2 10V14 M22 10V14")
+    val Refresh = glyph("refresh", "M20 10A8 8 0 1 0 19 16 M20 4V10H14 M12 8V16 M9 13L12 16L15 13")
+    val FileTags = glyph("metadata", "M5 3H14L19 8V21H5Z M14 3V8H19 M8 12H16 M8 16H13")
+    val QR = glyph("scan", "M3 3H10V10H3Z M14 3H21V10H14Z M3 14H10V21H3Z M14 14H17V17H21V21 M14 20V21 M21 13V14")
+    val Calendar = glyph("date", "M4 6H20V20H4Z M4 10H20 M8 3V8 M16 3V8 M8 14H10 M14 14H16 M8 17H10")
+    val Colour = glyph("palette", ring(9f,9f,6f), ring(15f,9f,6f), ring(12f,15f,6f))
+
+    val Level = glyph("level", "M2 12H8 M16 12H22 M12 5V8 M12 16V19", ring(12f,12f,2f))
+    val Histogram = glyph("histogram", "M3 20V14H7V8H10V4H13V13H16V10H19V17H21V20Z")
+    val Stripes = glyph("zebra", "M3 5H21V19H3Z M3 13L11 5 M4 19L18 5 M11 19L21 9 M18 19L21 16")
+    val Search = glyph("search", ring(10.5f, 10.5f, 6.8f), "M15.4 15.4 L21 21")
+    val Shuffle = glyph("shuffle", "M3 6 H6 C11 6 13 18 18 18 H21 M18 15 L21 18 L18 21", "M3 18 H6 Q8 18 10 15 M14 9 Q16 6 18 6 H21 M18 3 L21 6 L18 9")
+    val Iris = glyph("aperture", ring(12f, 12f, 9.5f), "M3.2 8.5 H14 L18.9 18.5 M20.8 15.5 H10 L5.1 5.5 M8 12 L13.4 2.6 M16 12 L10.6 21.4")
+    val Sensor = glyph("sensitivity", "M5 5 H19 V19 H5 Z M8 8 H16 V16 H8 Z",
+        "M8 2 V4 M12 2 V4 M16 2 V4 M8 20 V22 M12 20 V22 M16 20 V22 M2 8 H4 M2 12 H4 M2 16 H4 M20 8 H22 M20 12 H22 M20 16 H22")
+    val Phone = glyph("device", "M7 2 H17 Q19 2 19 4 V20 Q19 22 17 22 H7 Q5 22 5 20 V4 Q5 2 7 2 Z M10 5 H14 M11 19 H13")
+
     val Bolt = glyph("bolt", "M13 3 L6 13.5 H11.5 L10.5 21 L18 10 H12.5 Z")
     val BoltOff = glyph("bolt-off", "M10 7.5 L13 3 L12.5 10 H18 L15.6 13.3 M13.4 16.7 L10.5 21 L11.5 13.5 H6 L7.8 10.8", "M4 4 L20 20")
     val Light = glyph("light", "M9.5 21 H14.5 M9.5 18 H14.5", "M9.5 18 C9.5 15 6.5 13.5 6.5 9.5 A5.5 5.5 0 0 1 17.5 9.5 C17.5 13.5 14.5 15 14.5 18")

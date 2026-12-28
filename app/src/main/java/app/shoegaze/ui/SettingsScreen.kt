@@ -1,6 +1,9 @@
 package app.shoegaze.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -29,52 +32,76 @@ class SettingsActions(val back: () -> Unit = {}, val set: (Settings) -> Unit = {
 fun SettingsScreen(s: Settings, version: String, can: Abilities, a: SettingsActions) {
     val view = LocalView.current
     Column(Modifier.fillMaxSize().background(Panel.Black).safeDrawingPadding()) {
-        TopBar("Settings", "Back to camera", a.back)
+        TopBar("Settings", "Back to camera", a.back) {
+            CameraCharm(Modifier.size(48.dp), "Shoegaze")
+        }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-            Group("Photos") {
-                Switch("Motion photos", "Keeps the second and a half around each photo.", s.motion) { a.set(s.copy(motion = it)) }
-                Switch("Mirror selfies", "Keeps them the way you saw them on screen.", s.mirror) { a.set(s.copy(mirror = it)) }
-                if (can.phone) Switch("Use the phone's own processing", "Its HDR and clean-up go on before the look. Sharper, but less like film.", s.phone) { a.set(s.copy(phone = it)) }
-                Switch("RAW file too", if (can.raw) "Saves a DNG beside every photo for other editors. These are big." else "This phone's camera doesn't give RAW files.", s.raw && can.raw, can.raw) { a.set(s.copy(raw = it)) }
-                Switch("Remember where photos were taken", "Anyone you send a photo to can see the place.", s.place) { a.set(s.copy(place = it)) }
+            SignatureSettings(s, a.set)
+            Group("Photos", Glyphs.Camera) {
+                PrintControls(s.output) { a.set(s.copy(output = it)) }
+                Switch("Motion photos", "Add a short clip in Photo mode. Uses JPEG while enabled.", s.motion, leading = Glyphs.Motion) { a.set(s.copy(motion = it)) }
+                Switch("Mirror selfies", "Match the front camera preview.", s.mirror, leading = Glyphs.Mirror) { a.set(s.copy(mirror = it)) }
+                if (can.phone) Switch("Camera processing", "Apply your phone’s HDR and sharpening before the look.", s.phone, leading = Glyphs.Iris) { a.set(s.copy(phone = it, raw = s.raw && !it)) }
+                Switch("Keep RAW in Photo mode", if (can.raw) "Keep a DNG for editing. Uses more storage." else "RAW capture is unavailable on this camera.", s.raw && can.raw, can.raw, leading = Glyphs.Sensor) { a.set(s.copy(raw = it, phone = s.phone && !it)) }
+                Switch("Location tags", "Shared photos can reveal where you took them.", s.place, leading = Glyphs.Pin) { a.set(s.copy(place = it)) }
             }
-            Group("Video") {
+            MetadataSettings(s, a.set)
+            Group("Video", Glyphs.Film) {
                 Line("Size") { Picks(can.sizes.map { it to it.label }, s.size, { a.set(s.copy(size = it)) }) }
-                if (can.rates.size > 1) Line("Frames a second") { Picks(can.rates.map { it to "$it" }, s.fps, { a.set(s.copy(fps = it)) }) }
-                if (can.steady) Switch("Steady video", "Evens out shaky hands. Crops in a little.", s.steady) { a.set(s.copy(steady = it)) }
-                Switch("Smaller files", "Uses HEVC. Very old computers may not play it.", s.small) { a.set(s.copy(small = it)) }
+                if (can.rates.size > 1) Line("Frame rate (fps)") { Picks(can.rates.map { it to "$it" }, s.fps, { a.set(s.copy(fps = it)) }) }
+                if (can.steady) Switch("Video stabilisation", "Reduce shake with a slight crop.", s.steady, leading = Glyphs.Level) { a.set(s.copy(steady = it)) }
+                Switch("HEVC video", "Smaller files. Some older devices may not play them.", s.small, leading = Glyphs.Film) { a.set(s.copy(small = it)) }
             }
-            Group("Viewfinder") {
+            Group("Viewfinder", Glyphs.Eye) {
+                Switch("Camera readings", "Lens, focal length and exposure in the viewfinder.", s.readings, leading = Glyphs.Dial) { a.set(s.copy(readings = it)) }
+                Switch("Live look previews", "Turn off to use sample prints and save power.", s.liveTiles, leading = Glyphs.Looks) { a.set(s.copy(liveTiles = it)) }
                 Line("Grid") { Picks(Grid.entries.map { it to it.label }, s.grid, { a.set(s.copy(grid = it)) }) }
-                Switch("Level", null, s.level) { a.set(s.copy(level = it)) }
-                Switch("Histogram", null, s.tones) { a.set(s.copy(tones = it)) }
-                Switch("Stripes where it's too bright", null, s.zebra) { a.set(s.copy(zebra = it)) }
-                Switch("Outline what's in focus", null, s.peak) { a.set(s.copy(peak = it)) }
-                Switch("Read QR codes", "Point the camera at one to open its link or add a look.", s.codes) { a.set(s.copy(codes = it)) }
+                Switch("Level", null, s.level, leading = Glyphs.Level) { a.set(s.copy(level = it)) }
+                Switch("Histogram", null, s.tones, leading = Glyphs.Histogram) { a.set(s.copy(tones = it)) }
+                Switch("Highlight warnings", "Show stripes over clipped highlights.", s.zebra, leading = Glyphs.Stripes) { a.set(s.copy(zebra = it)) }
+                Switch("Focus peaking", "Outline sharp edges in the viewfinder.", s.peak, leading = Glyphs.Spot) { a.set(s.copy(peak = it)) }
+                Switch("Read QR codes", "Point the camera at one to open its link or add a look.", s.codes, leading = Glyphs.QR) { a.set(s.copy(codes = it)) }
             }
-            Group("Controls") {
+            Group("Controls", Glyphs.Dial) {
                 Line("Volume keys") { Picks(Keys.entries.map { it to it.label }, s.keys, { a.set(s.copy(keys = it)) }) }
-                Switch("Shutter sound", null, s.sound) { a.set(s.copy(sound = it)) }
-                Line("Colour") {
-                    Row(Modifier.padding(horizontal = 10.dp)) { for (c in AccentChoice.entries) Box(Modifier.size(52.dp).clip(CircleShape).selectable(c == s.accent, role = Role.RadioButton) { view.tick(); a.set(s.copy(accent = c)) }.semantics { contentDescription = c.label }, contentAlignment = Alignment.Center) {
-                        Box(Modifier.size(38.dp).clip(CircleShape).background(c.accent.colour), contentAlignment = Alignment.Center) { if (c == s.accent) Icon(Glyphs.Check, null, tint = c.accent.on) }
+                Switch("Haptics", "Light clicks on dials and controls.", s.haptics, leading = Glyphs.Vibrate) { a.set(s.copy(haptics = it)) }
+                Switch("Interface sounds", "Soft clicks for selections and confirmations.", s.cues, leading = Glyphs.Speaker) { a.set(s.copy(cues = it)) }
+                Switch("Shutter sound", "Photo and recording sounds.", s.sound, leading = Glyphs.Camera) { a.set(s.copy(sound = it)) }
+            }
+            Group("Appearance", Glyphs.Colour) {
+                Line("Surface") { Picks(Finish.entries.map { it to it.label }, s.theme, { a.set(s.copy(theme = it)) }) }
+                Line("Accent colour") {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), Arrangement.SpaceEvenly) { for (c in AccentChoice.entries) Box(Modifier.weight(1f).height(52.dp).clip(CircleShape).selectable(c == s.accent, role = Role.RadioButton) { view.tick(); a.set(s.copy(accent = c)) }.semantics { contentDescription = c.label }, contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(34.dp).clip(CircleShape).background(c.accent.colour), contentAlignment = Alignment.Center) { if (c == s.accent) Icon(Glyphs.Check, null, tint = c.accent.on) }
                     } }
                 }
             }
-            Group("Your phone's camera") {
+            Group("Default camera", Glyphs.Phone) {
                 Text("Android asks which camera to open when you double-press the power button or use a shortcut. Pick Shoegaze there, then Always.", Modifier.padding(horizontal = 16.dp), color = Panel.Dim)
-                Pill("Choose now", a.choose, Modifier.padding(16.dp))
+                Pill("Choose now", a.choose, Modifier.padding(16.dp), strong = true)
             }
-            Group("Updates") {
-                Switch("Look for updates when Shoegaze opens", "Asks GitHub for the newest version. Nothing about you or your photos is sent.", s.updates) { a.set(s.copy(updates = it)) }
-                Pill("Check now", a.check, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+            Group("Updates", Glyphs.Refresh) {
+                Switch("Look for updates when Shoegaze opens", "Asks GitHub for the newest version. Nothing about you or your photos is sent.", s.updates, leading = Glyphs.Refresh) { a.set(s.copy(updates = it)) }
+                Pill("Check now", a.check, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), strong = true)
             }
-            Group("About") {
+            Group("About", Glyphs.Info) {
                 Text("Shoegaze $version", Modifier.padding(horizontal = 16.dp)); Text("Free and open source under the Mozilla Public License 2.0.", Modifier.padding(horizontal = 16.dp), color = Panel.Dim, style = Type.Small)
-                Pill("Source code", a.source, Modifier.padding(16.dp)); Gap(20.dp)
+                Pill("Source code", a.source, Modifier.padding(16.dp), strong = true)
             }
+            Gap(28.dp)
         }
     }
 }
-@Composable private fun Group(t: String, content: @Composable ColumnScope.() -> Unit) = Column(Modifier.fillMaxWidth().ruled(top = false)) { Text(t, Modifier.padding(start = 16.dp, top = 24.dp, bottom = 6.dp).semantics { heading() }, color = LocalAccent.current.colour, style = Type.Strong); content(); Gap(12.dp) }
-@Composable private fun Line(label: String, content: @Composable () -> Unit) = Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) { Text(label, Modifier.padding(horizontal = 16.dp)); Gap(8.dp); content() }
+@Composable
+internal fun Group(t: String, icon: ImageVector, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(top = 18.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            val ink = toolInk(icon)
+            Icon(icon, null, Modifier.size(21.dp), tint = ink)
+            Text(t, Modifier.semantics { heading() }.padding(horizontal = 10.dp), color = ink, style = Type.Reading)
+            Spacer(Modifier.weight(1f).height(1.dp).background(ink.copy(.25f)))
+        }
+        Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), content = content)
+    }
+}
+@Composable private fun Line(label: String, content: @Composable () -> Unit) = Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) { Text(label, Modifier.padding(horizontal = 16.dp), style = Type.Strong); Gap(8.dp); content() }

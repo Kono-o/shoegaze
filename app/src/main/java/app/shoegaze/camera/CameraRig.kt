@@ -60,6 +60,7 @@ data class Setup(
     val front: Boolean = false, val mode: Mode = Mode.Photo, val raw: Boolean = false, val codes: Boolean = true,
     /** The phone's own HDR and clean-up instead of the plain picture film looks are made for. */ val phone: Boolean = false,
     val fps: Int = 30, val size: VideoSize = VideoSize.Full, val steady: Boolean = true, /** Tall frames film from a 16:9 picture, everything else from 4:3. */ val tall: Boolean = true,
+    val fullResolution: Boolean = false, val lens: Lens? = null,
 )
 
 /** Manual settings. Null leaves that one to the phone. [focus] runs from 0, far away, to 1, as close as it goes. */
@@ -73,6 +74,7 @@ data class Abilities(
     val whites: List<Int> = emptyList(), val night: Boolean = false, val raw: Boolean = false, val light: Boolean = false,
     /** Frames a second slow motion can catch, or 0. */ val slow: Int = 0, val rates: List<Int> = listOf(30), val sizes: List<VideoSize> = VideoSize.entries.take(2),
     val steady: Boolean = false, val phone: Boolean = false, val bright: ClosedFloatingPointRange<Float> = -2f..2f, val front: Boolean = true,
+    val captureSize: Size? = null, val lenses: List<Lens> = emptyList(), val currentLens: Lens? = null,
 ) {
     fun allows(m: Mode, front: Boolean) = when (m) { Mode.Night -> night; Mode.Slow -> slow > 0; Mode.Pano -> !front; else -> true }
 }
@@ -105,22 +107,32 @@ class CameraRig(private val context: Context, private val stage: GlStage) {
     /** Told what a QR code in view says. Called off the main thread. */
     @Volatile var onCode: ((String) -> Unit)? = null
     /** ISO and shutter time the phone last used. */
+    @Volatile var activeId: String? = null; private set
+    @Volatile var aperture: Float? = null; private set
+    private var inventory = emptyList<Lens>()
     @Volatile var iso = 100; private set
     @Volatile var shutter = 10_000_000L; private set
 
     @OptIn(ExperimentalCamera2Interop::class, androidx.camera.core.ExperimentalZeroShutterLag::class)
     suspend fun start(owner: LifecycleOwner, s: Setup): Abilities {
         val p = provider ?: ProcessCameraProvider.awaitInstance(context).also { provider = it }
+        val cameras = p.availableCameraInfos.associateBy { Camera2CameraInfo.from(it).cameraId }
+        if (inventory.filter { it.physical == null }.map { it.logical }.toSet() != cameras.keys) {
+            inventory = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                context.getSystemService(android.hardware.camera2.CameraManager::class.java).inventory(cameras.keys.toList())
+            }
+        }
+        val physical = s.lens?.physical
         val wanted = if (s.front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-        val selector = if (p.hasCamera(wanted)) wanted
+        val selector = if (s.lens != null) cameras.getValue(s.lens.logical).cameraSelector else if (p.hasCamera(wanted)) wanted
             else p.availableCameraInfos.firstOrNull()?.cameraSelector ?: error("This phone has no camera Shoegaze can use")
         val info = p.getCameraInfo(selector); val c2 = Camera2CameraInfo.from(info)
         val ext = extensions ?: try { ExtensionsManager.getInstance(context, p).also { extensions = it } }
             catch (e: CancellationException) { throw e } catch (e: Exception) { Log.w("Shoegaze", "extensions", e); null }
-        fun has(mode: Int) = ext?.isExtensionAvailable(selector, mode) == true
+        fun has(mode: Int) = physical == null && ext?.isExtensionAvailable(selector, mode) == true
         val caps = c2.getCameraCharacteristic(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
         val sensor = caps != null && CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR in caps
-        val canRaw = ImageCapture.OUTPUT_FORMAT_RAW_JPEG in ImageCapture.getImageCaptureCapabilities(info).supportedOutputFormats
+        val canRaw = physical == null && ImageCapture.OUTPUT_FORMAT_RAW_JPEG in ImageCapture.getImageCaptureCapabilities(info).supportedOutputFormats
         val still = !s.mode.films && s.mode != Mode.Pano
         val own = listOf(ExtensionMode.AUTO, ExtensionMode.HDR).firstOrNull(::has)
         val extra = when { s.mode == Mode.Night && has(ExtensionMode.NIGHT) -> ExtensionMode.NIGHT; s.phone && still && s.mode != Mode.Night -> own; else -> null }
@@ -141,7 +153,13 @@ class CameraRig(private val context: Context, private val stage: GlStage) {
         val seen = if (!s.mode.films) Size(1440, 1080) else (if (s.mode == Mode.Slow) minOf(s.size.short, 1080) else s.size.short).let { if (wide) Size(it * 16 / 9, it) else Size(it * 4 / 3, it) }
 
         val canSteady = Preview.getPreviewCapabilities(info).isStabilizationSupported
-        val preview = Preview.Builder().setResolutionSelector(sized(seen))
+        activeId = null
+        aperture = null
+        fun pin(builder: ExtendableBuilder<*>) {
+            if (physical != null && android.os.Build.VERSION.SDK_INT >= 28)
+                Camera2Interop.Extender(builder).setPhysicalCameraId(physical)
+        }
+        val preview = Preview.Builder().also(::pin).setResolutionSelector(sized(seen))
             .also { if (extra == null) { if (!s.phone) plain(it, info); watch(it) }; if (rate != null) it.setTargetFrameRate(rate); if (canSteady && s.steady && s.mode == Mode.Video) it.setPreviewStabilizationEnabled(true) }.build()
         preview.setSurfaceProvider(main) { request ->
             val r = request.resolution; val sideways = info.sensorRotationDegrees % 180 != 0
@@ -150,12 +168,19 @@ class CameraRig(private val context: Context, private val stage: GlStage) {
                 request.provideSurface(surface, main) { release() }
             }
         }
+        // In Full res consider the slower high-resolution JPEG streams as well.
+        // A 4:3 preference would otherwise outrank a larger sensor with a different aspect.
+        val photoSelector = if (s.fullResolution) ResolutionSelector.Builder()
+            .setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
+            .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+            .setResolutionFilter { sizes, _ -> sizes.sortedByDescending { it.width.toLong() * it.height } }
+            .build() else sized(Size(4096, 3072))
         // Zero lag hands over the frame that was on screen when the button went down, where the phone can do that.
-        val shot = if (!still) null else ImageCapture.Builder()
-            .setCaptureMode(if (extra != null) ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY else if (raw || s.mode == Mode.Night) ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY else ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG)
-            .setJpegQuality(97).setResolutionSelector(sized(Size(4096, 3072)))
+        val shot = if (!still) null else ImageCapture.Builder().also(::pin)
+            .setCaptureMode(if (physical != null || s.fullResolution || extra != null) ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY else if (raw || s.mode == Mode.Night) ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY else ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG)
+            .setJpegQuality(if (s.fullResolution) 100 else 97).setResolutionSelector(photoSelector)
             .also { if (raw) it.setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW_JPEG); if (extra == null && !s.phone) plain(it, info) }.build()
-        val codes = if (s.codes && s.mode == Mode.Photo && extra == null && !raw) ImageAnalysis.Builder().setResolutionSelector(sized(Size(1280, 960)))
+        val codes = if (physical == null && s.codes && s.mode == Mode.Photo && extra == null && !raw && !s.fullResolution) ImageAnalysis.Builder().setResolutionSelector(sized(Size(1280, 960)))
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build().also { it.setAnalyzer(reader, ::look) } else null
 
         p.unbindAll()
@@ -176,14 +201,16 @@ class CameraRig(private val context: Context, private val stage: GlStage) {
         c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.let { isos = it.lower..it.upper }
         val manual = sensor && extra == null && s.mode != Mode.Night
 
-        nearest = if (extra != null) 0f else c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        nearest = if (extra != null) 0f else s.lens?.diopters ?: c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
         val z = info.zoomState.value
         return Abilities(
-            zooms = zoomStops(z?.minZoomRatio ?: 1f, z?.maxZoomRatio ?: 1f),
+            lenses = inventory, currentLens = s.lens ?: inventory.find { it.logical == c2.cameraId && it.physical == null },
+            zooms = zoomStops(if (physical != null) 1f else z?.minZoomRatio ?: 1f, z?.maxZoomRatio ?: 1f),
             iso = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.takeIf { manual }?.let { it.lower..it.upper },
             shutter = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.takeIf { manual }?.let { it.lower..minOf(it.upper, LONGEST) },
             focus = nearest > 0f,
             whites = if (extra != null) emptyList() else c2.getCameraCharacteristic(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES).orEmpty().filter { it in WHITES }.sortedBy { WHITES.keys.indexOf(it) },
+            captureSize = shot?.resolutionInfo?.resolution,
             night = has(ExtensionMode.NIGHT) || sensor, raw = canRaw, light = info.hasFlashUnit(), slow = fast, rates = rates,
             sizes = VideoSize.entries.filter { v -> v != VideoSize.Most || stream.any { minOf(it.width, it.height) >= v.short } }, steady = canSteady, phone = own != null, front = p.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA),
             bright = info.exposureState.let { e -> if (!e.isExposureCompensationSupported) 0f..0f else (e.exposureCompensationRange.lower * e.exposureCompensationStep.toFloat()).coerceAtLeast(-3f)..(e.exposureCompensationRange.upper * e.exposureCompensationStep.toFloat()).coerceAtMost(3f) })
@@ -216,6 +243,8 @@ class CameraRig(private val context: Context, private val stage: GlStage) {
     private fun watch(b: ExtendableBuilder<*>) {
         Camera2Interop.Extender(b).setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, r: TotalCaptureResult) {
+                if (android.os.Build.VERSION.SDK_INT >= 29) activeId = r.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
+                aperture = r.get(CaptureResult.LENS_APERTURE)
                 r.get(CaptureResult.SENSOR_SENSITIVITY)?.let { iso = it }; r.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { shutter = it }
             }
         })
@@ -270,7 +299,7 @@ class CameraRig(private val context: Context, private val stage: GlStage) {
 
     fun zoomTo(ratio: Float): Float {
         val cam = camera ?: return 1f; val z = cam.cameraInfo.zoomState.value ?: return 1f
-        val to = ratio.coerceIn(z.minZoomRatio, z.maxZoomRatio)
+        val to = ratio.coerceIn(if (setup.lens?.physical != null) 1f else z.minZoomRatio, z.maxZoomRatio)
         cam.cameraControl.setZoomRatio(to); return to
     }
 

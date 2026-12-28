@@ -14,6 +14,9 @@ import kotlin.math.sqrt
 
 /** How one film is to be made. [slower] stretches time, [faster] skips through it. Only film at normal speed has sound. */
 data class FilmPlan(val aspect: Float, val short: Int = 1080, val fps: Int = 30, val degrees: Int = 0, val sound: Boolean = true, val slower: Float = 1f, val faster: Int = 1, val small: Boolean = false, val longest: Long = 0) {
+    val encodedSize get() = Reel.sizeFor(aspect, short).let { (w, h) ->
+        if (degrees % 180 == 0) w to h else h to w
+    }
     val plain get() = slower == 1f && faster == 1
 }
 
@@ -45,12 +48,14 @@ class Reel(private val context: Context, private val stage: GlStage) {
     /** Told when the film has reached [FilmPlan.longest]. */
     var onFull: () -> Unit = {}
 
+    val degrees get() = plan.degrees
+
     fun start(p: FilmPlan) {
-        val (w, h) = sizeFor(p.aspect, p.short)
+        val (w, h) = p.encodedSize
         // The smaller format isn't on every phone, so fall back to the one that is.
         val r = (if (p.small) runCatching { ready(p, w, h, MediaRecorder.VideoEncoder.HEVC) }.getOrNull() else null)
             ?: try { ready(p, w, h, MediaRecorder.VideoEncoder.H264) } catch (e: Exception) { throw IllegalStateException("This phone couldn't start recording. Try a smaller video size.", e) }
-        recorder = r; plan = p; clock = FilmClock(p); stage.startFilm(r.surface, w, h) { clock.at(it) }
+        recorder = r; plan = p; clock = FilmClock(p); stage.startFilm(r.surface, w, h, degrees = p.degrees) { clock.at(it) }
     }
 
     private fun ready(p: FilmPlan, w: Int, h: Int, codec: Int): MediaRecorder {
@@ -65,7 +70,8 @@ class Reel(private val context: Context, private val stage: GlStage) {
             r.setVideoEncodingBitRate((w * h * 9f * sqrt(p.fps / 30f) * if (codec == MediaRecorder.VideoEncoder.HEVC) 0.6f else 1f).roundToInt().coerceAtMost(90_000_000))
             if (sound) { r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC); r.setAudioSamplingRate(48_000); r.setAudioEncodingBitRate(192_000) }
             if (p.longest > 0) { r.setMaxDuration(p.longest.toInt()); r.setOnInfoListener { _, what, _ -> if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) onFull() } }
-            r.setOrientationHint(p.degrees); r.setOutputFile(file.path)
+            // GlStage writes upright pixels, including for players that ignore MP4 rotation metadata.
+            r.setOutputFile(file.path)
             r.prepare(); r.start(); return r
         } catch (e: Exception) { r.release(); throw e }
     }

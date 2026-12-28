@@ -35,8 +35,9 @@ data class Recipe(
         if (p.photo) copy(photo = photo + (p.id to v)) else copy(params = params + (p.id to v))
 
     /** Swap the film. Slider changes belonged to the old look, so they go; the crop, masks and LUT stay. */
-    fun load(l: Look) = copy(look = l.id, own = l.takeIf { it.mine }, curves = null, lut = l.lut ?: lut,
-        params = if (l.lut != null) emptyMap() else params.filterKeys { it.startsWith("lut_") })
+    fun load(l: Look) = copy(look = l.id, own = l.takeIf { it.mine }, curves = null, lut = if (l.mine) l.lut else l.lut ?: lut,
+        strength = if (l.mine) l.mix else strength, vibes = if (l.mine) emptyMap() else vibes,
+        params = if (l.mine || l.lut != null) emptyMap() else params.filterKeys { it.startsWith("lut_") })
 }
 
 class Values(private val map: Map<String, FloatArray>, val curves: Curves, val lut: String? = null, val strokes: List<Stroke> = emptyList()) {
@@ -67,15 +68,14 @@ fun EngineData.bake(r: Recipe, id: String, name: String): Look {
     val base = lookOf(r)
     val merged = LinkedHashMap(base.params)
     merged.putAll(r.params)
-    for (v in vibes) {
-        val amount = r.vibes[v.id] ?: continue
-        if (amount == 0f) continue
-        for ((pid, k) in v.add) {
-            val p = byId.getValue(pid)
-            merged[pid] = listOf(((merged[pid] ?: p.def)[0] + amount * k).coerceIn(p.min, p.max))
+    // Resolve once so opposing vibe adjustments are added before clamping, as in the preview.
+    if (r.vibes.isNotEmpty()) {
+        val applied = resolve(r)
+        for (v in vibes) if ((r.vibes[v.id] ?: 0f) != 0f) {
+            for (pid in v.add.keys) merged[pid] = listOf(applied.f(pid))
         }
     }
-    return Look(id, name, "mine", base.box, base.ink, "Made from ${base.name}.", merged, r.curves ?: base.curves, r.lut)
+    return Look(id, name, "mine", base.box, base.ink, "Made from ${base.name}.", merged, r.curves ?: base.curves, r.lut, base.era, r.strength)
 }
 
 fun lookFromJson(o: JsonObject): Look {
@@ -84,11 +84,13 @@ fun lookFromJson(o: JsonObject): Look {
         id = o.str("id"), name = o.str("name"), cat = o.strOr("cat", "mine"),
         box = colour(o.arr("box")[0]), ink = colour(o.arr("box")[1]), blurb = o.strOr("blurb", ""),
         params = p.filterKeys { it != "curve" }.mapValues { it.value.floats() }, curves = p["curve"]?.curves(),
-        lut = o["lut"]?.jsonPrimitive?.content,
+        lut = o["lut"]?.jsonPrimitive?.content, era = o.strOr("era", "Today"), mix = o.num("mix", 1f).coerceIn(0f, 1f),
     )
 }
 
 fun Look.toJson() = JsonObject(buildMap {
+    put("v", JsonPrimitive(1))
+    put("era", JsonPrimitive(era)); put("mix", JsonPrimitive(mix))
     put("id", JsonPrimitive(id)); put("name", JsonPrimitive(name)); put("cat", JsonPrimitive(cat))
     put("box", JsonArray(listOf(hex(box), hex(ink)))); put("blurb", JsonPrimitive(blurb))
     put("params", JsonObject(params.mapValues { it.value.json() } + (curves?.let { mapOf("curve" to it.json()) } ?: emptyMap())))
@@ -127,8 +129,10 @@ object LookCode {
     private const val PREFIX = "SHOEGAZE1."
     private const val MAX_BYTES = 64 * 1024
 
+    fun file(look: Look) = look.copy(lut = null).toJson().toString()
+
     fun encode(look: Look): String {
-        val d = Deflater(9, true).apply { setInput(look.copy(lut = null).toJson().toString().toByteArray()); finish() }
+        val d = Deflater(9, true).apply { setInput(file(look).toByteArray()); finish() }
         val out = ByteArrayOutputStream(); val buf = ByteArray(4096)
         while (!d.finished()) out.write(buf, 0, d.deflate(buf))
         d.end()
@@ -137,25 +141,35 @@ object LookCode {
 
     /** Finds a code anywhere in [text]. Returns null when there is none or it is damaged. */
     fun decode(text: String, data: EngineData, newId: String): Look? = runCatching {
-        val body = Regex(Regex.escape(PREFIX) + "([A-Za-z0-9_-]+)").find(text)?.groupValues?.get(1) ?: return null
-        val inf = Inflater(true).apply { setInput(Base64.getUrlDecoder().decode(body)) }
-        val out = ByteArrayOutputStream(); val buf = ByteArray(4096)
-        while (!inf.finished()) {
-            val n = inf.inflate(buf)
-            if (n == 0 && (inf.needsInput() || inf.needsDictionary())) return null
-            out.write(buf, 0, n)
-            if (out.size() > MAX_BYTES) return null // a stranger's code must not eat the phone's memory
-        }
-        inf.end()
-        val l = lookFromJson(parse(out.toString("UTF-8")))
+        if (text.length > MAX_BYTES * 2) return null
+        val json = if (text.trimStart().startsWith("{")) text else unpack(text) ?: return null
+        val payload = parse(json)
+        if (payload.num("v", 1f) != 1f) return null
+        val l = lookFromJson(payload)
+        if (!l.mix.isFinite()) return null
         // Keep only what this version knows, clamped to safe ranges.
         val safe = l.params.mapNotNull { (id, v) ->
             val p = data.byId[id] ?: return@mapNotNull null
             if (p.photo || v.size != p.def.size || v.any { !it.isFinite() }) return@mapNotNull null
-            id to v.map { it.coerceIn(p.min.coerceAtLeast(-10f), p.max.coerceAtMost(10f)) }
+            id to v.map { it.coerceIn(if (p.min.isFinite()) p.min else -10f, if (p.max.isFinite()) p.max else 10f) }
         }.toMap()
-        val curves = l.curves?.takeIf { c -> c.size == 4 && c.all { it.size in 2..16 } }
+        val curves = l.curves?.takeIf { c -> c.size == 4 && c.all { points -> points.size in 2..16 && points.all { it.x.isFinite() && it.y.isFinite() } } }
             ?.map { c -> c.map { Pt(it.x.coerceIn(0f, 1f), it.y.coerceIn(0f, 1f)) } }
-        l.copy(id = newId, cat = "mine", name = l.name.take(40).ifBlank { "Shared look" }, blurb = l.blurb.take(160), params = safe, curves = curves, lut = null)
+        l.copy(id = newId, cat = "mine", era = l.era.takeIf { era -> data.looks.any { it.era == era } } ?: "Today",
+            name = l.name.take(40).ifBlank { "Shared look" }, blurb = l.blurb.take(160), params = safe, curves = curves, lut = null)
     }.getOrNull()
+
+    private fun unpack(text: String): String? {
+        val body = Regex(Regex.escape(PREFIX) + "([A-Za-z0-9_-]+)").find(text)?.groupValues?.get(1) ?: return null
+        val inf = Inflater(true).apply { setInput(Base64.getUrlDecoder().decode(body)) }
+        val out = ByteArrayOutputStream(); val buf = ByteArray(4096)
+        try {
+            while (!inf.finished()) {
+                val n = inf.inflate(buf)
+                if (n == 0 || out.size() + n > MAX_BYTES) return null
+                out.write(buf, 0, n)
+            }
+            return out.toString("UTF-8")
+        } finally { inf.end() }
+    }
 }

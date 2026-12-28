@@ -31,6 +31,7 @@ data class Param(
 data class Look(
     val id: String, val name: String, val cat: String, val box: Int, val ink: Int, val blurb: String,
     val params: Map<String, List<Float>>, val curves: Curves? = null, val lut: String? = null,
+    val era: String = "Today", val mix: Float = 1f,
 ) {
     val mine get() = id.startsWith("my-")
 }
@@ -51,7 +52,8 @@ class EngineData(
     val passes: List<Pass>, val shaders: Map<String, String>, val gauges: List<Gauge>,
 ) {
     val byId = params.associateBy { it.id }
-    fun look(id: String) = looks.firstOrNull { it.id == id }
+    private val looksById = looks.associateBy { it.id }
+    fun look(id: String) = looksById[id]
 
     companion object {
         fun load(assets: AssetManager) = load { assets.open(it).bufferedReader().use { r -> r.readText() } }

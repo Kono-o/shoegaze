@@ -1,5 +1,7 @@
 package app.shoegaze.ui
 
+import androidx.compose.animation.core.tween
+
 import android.graphics.BitmapFactory
 import android.graphics.SurfaceTexture
 import android.view.Surface
@@ -18,6 +20,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -59,6 +62,7 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.drawText
@@ -73,6 +77,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.shoegaze.engine.GlStage
 import app.shoegaze.engine.Look
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -124,9 +134,10 @@ fun Key(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifie
 @Composable
 fun Pill(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, strong: Boolean = false, enabled: Boolean = true, icon: ImageVector? = null, danger: Boolean = false) {
     val a = LocalAccent.current; val source = remember { MutableInteractionSource() }
+    val confirmation = LocalView.current
     val ink = if (strong && danger) Color(0xFF2A0705) else if (strong) a.on else if (danger) Panel.Red else Panel.Ink
-    Row(modifier.heightIn(min = 48.dp).gives(source, 0.96f).clip(PillShape).background(if (strong && danger) Panel.Red else if (strong) a.colour else Panel.Raise)
-        .clickable(source, androidx.compose.material3.ripple(), enabled, null, Role.Button, onClick).alpha(if (enabled) 1f else 0.4f).padding(horizontal = 18.dp, vertical = 8.dp),
+    Row(modifier.heightIn(min = 48.dp).gives(source, 0.96f).clip(RoundedCornerShape(7.dp)).background(if (strong && danger) Panel.Red else if (strong) a.colour else Panel.Raise)
+        .clickable(source, androidx.compose.material3.ripple(), enabled, null, Role.Button) { if (strong) { confirmation.land(); confirmation.cue(true) }; onClick() }.alpha(if (enabled) 1f else 0.4f).padding(horizontal = 13.dp, vertical = 8.dp),
         Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
         if (icon != null) Icon(icon, null, Modifier.size(20.dp), tint = ink)
         Text(label, color = ink, style = Type.Strong, maxLines = 1, softWrap = false)
@@ -136,8 +147,10 @@ fun Pill(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, stro
 /** One of a few. The picked one is white, like the lit figure on a lens barrel. */
 @Composable
 fun Pick(label: String, on: Boolean, modifier: Modifier = Modifier, icon: ImageVector? = null, enabled: Boolean = true, onClick: () -> Unit) {
-    val back by animateColorAsState(if (on) Panel.Ink else Panel.Raise, label = "pick"); val ink = if (on) Panel.Black else Panel.Ink
-    Row(modifier.heightIn(min = 40.dp).clip(PillShape).background(back).selectable(on, enabled = enabled, role = Role.RadioButton, onClick = onClick).alpha(if (enabled) 1f else 0.4f).padding(horizontal = 15.dp), Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+    val view = LocalView.current
+    val back by animateColorAsState(if (on) Panel.Ink else Panel.Lift, tween(135), label = "pick")
+    val ink by animateColorAsState(if (on) Panel.Black else Panel.Ink, tween(135), label = "pick ink")
+    Row(modifier.heightIn(min = 46.dp).clip(RoundedCornerShape(13.dp)).background(back).selectable(on, enabled = enabled, role = Role.RadioButton) { if (!on) { view.tick(); view.cue() }; onClick() }.alpha(if (enabled) 1f else 0.4f).padding(horizontal = 15.dp), Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
         if (icon != null) Icon(icon, null, Modifier.size(18.dp), tint = ink)
         Text(label, color = ink, style = Type.Small.copy(fontSize = 14.sp), maxLines = 1)
     }
@@ -166,10 +179,10 @@ fun <T> Tabs(items: List<Pair<T, String>>, picked: T, onPick: (T) -> Unit, modif
         items(items) { (id, label) ->
             val on = id == picked; val w by animateFloatAsState(if (on) 1f else 0f, spring(0.8f, 500f), label = "tab")
             Box(Modifier.height(44.dp).selectable(on, role = Role.Tab) { onPick(id) }.drawBehind {
-                val h = 3.dp.toPx(); val pad = 11.dp.toPx(); val full = size.width - pad * 2
+                val h = 1.5.dp.toPx(); val pad = 11.dp.toPx(); val full = size.width - pad * 2
                 drawRoundRect(colour(id), Offset(size.width / 2 - full * w / 2, size.height - h - 3.dp.toPx()), Size(full * w, h), CornerRadius(h))
             }.padding(horizontal = 11.dp), contentAlignment = Alignment.Center) {
-                Text(label, color = if (on) Panel.Ink else Panel.Dim, style = Type.Body, maxLines = 1)
+                Text(label, color = if (on) Panel.Ink else Panel.Dim, style = Type.Body.copy(fontSize = 15.sp), maxLines = 1)
                 if (id in marked) Box(Modifier.align(Alignment.TopEnd).padding(top = 9.dp).offset(x = 8.dp).size(5.dp).clip(CircleShape).background(a.colour))
             }
         }
@@ -179,15 +192,27 @@ fun <T> Tabs(items: List<Pair<T, String>>, picked: T, onPick: (T) -> Unit, modif
 /** A label over a reading. Bright label: you changed it. [tight] cells share the width of the screen, so long readings are set smaller. */
 @Composable
 fun Cell(label: String, value: String, open: Boolean, changed: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, tight: Boolean = false) {
-    val a = LocalAccent.current; val back by animateColorAsState(if (open) Panel.Raise else Panel.Raise.copy(alpha = 0f), label = "cell")
-    Column(modifier.height(54.dp).background(back).drawBehind {
-        if (!open) drawLine(Panel.Line, Offset(size.width, 13.dp.toPx()), Offset(size.width, size.height - 13.dp.toPx()), 1.dp.toPx())
-        if (open) drawRect(a.colour, Offset.Zero, Size(size.width, 2.dp.toPx()))
-    }.selectable(open, enabled = enabled, role = Role.Tab, onClick = onClick).clearAndSetSemantics { contentDescription = label; stateDescription = value; selected = open; role = Role.Tab; onClick { onClick(); true } }
-        .alpha(if (enabled) 1f else 0.4f).padding(horizontal = 10.dp), Arrangement.Center) {
-        Text(label, color = if (changed || open) a.colour else Panel.Dim, style = Type.Label, maxLines = 1, softWrap = false)
-        Text(value, color = if (open || changed) Panel.Ink else Panel.Ink.copy(alpha = 0.72f), style = if (tight && value.length > 5) Type.Reading.copy(fontSize = 15.sp) else Type.Reading, maxLines = 1, softWrap = false)
+    val a = LocalAccent.current
+    val ink by animateColorAsState(if (open || changed) a.colour else Panel.Dim, label = "meter")
+    val fill by animateColorAsState(if (open) Panel.Lift else Color.Transparent, label = "meter fill")
+    Column(modifier.height(54.dp).background(fill).dividerEnd()
+        .selectable(open, enabled = enabled, role = Role.Tab, onClick = onClick)
+        .clearAndSetSemantics {
+            contentDescription = label
+            stateDescription = value
+            selected = open
+            role = Role.Tab
+            if (enabled) onClick { onClick(); true } else disabled()
+        }.alpha(if (enabled) 1f else 0.4f).padding(horizontal = if (tight) 5.dp else 10.dp), Arrangement.Center) {
+        Text(label.uppercase(), color = ink, style = Type.Meter, maxLines = 1, softWrap = false)
+        Text(value, color = Panel.Ink, style = if (tight && value.length > 4) Type.Reading.copy(fontSize = 15.sp) else Type.Reading,
+            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     }
+}
+
+fun Modifier.dividerEnd() = drawBehind {
+    val x = size.width - 0.35.dp.toPx()
+    drawLine(Panel.Line, Offset(x, 0f), Offset(x, size.height), 0.7.dp.toPx())
 }
 
 /** What a cell holds and how its ruler behaves. A cell with [options] offers those instead of a ruler. */
@@ -214,7 +239,7 @@ val RULER = 74.dp
 
 /** Hairlines above and below. */
 fun Modifier.ruled(top: Boolean = true, bottom: Boolean = true) = drawBehind {
-    val w = 1.dp.toPx()
+    val w = 0.7.dp.toPx()
     if (top) drawLine(Panel.Line, Offset(0f, w / 2), Offset(size.width, w / 2), w)
     if (bottom) drawLine(Panel.Line, Offset(0f, size.height - w / 2), Offset(size.width, size.height - w / 2), w)
 }
@@ -259,11 +284,11 @@ fun Ruler(label: String, value: Float, min: Float, max: Float, rest: Float, onCh
         contentDescription = label; stateDescription = show(value); progressBarRangeInfo = ProgressBarRangeInfo(value, min..max)
         setProgress { change(it.coerceIn(min, max)); done(); true }
     }) {
-        val mid = size.width / 2; val unit = size.width * travel / span; val base = size.height - 9.dp.toPx(); val short = 7.dp.toPx(); val tall = 13.dp.toPx()
+        val mid = size.width / 2; val unit = size.width * travel / span; val base = size.height - 9.dp.toPx(); val short = 9.dp.toPx(); val tall = 16.dp.toPx()
         fun x(v: Float) = mid + (v - value) * unit
         fun fade(at: Float) = (1f - abs(at - mid) / mid * 0.85f).coerceIn(0f, 1f)
         val moved = abs(value - rest) > span * 0.002f; val lo = minOf(rest, value); val hi = maxOf(rest, value)
-        val big = Type.Reading.copy(fontSize = 25.sp, color = Panel.Ink); val small = Type.Small.copy(color = Panel.Dim)
+        val big = Type.Big.copy(fontSize = 27.sp, color = Panel.Ink); val small = Type.Meter.copy(color = Panel.Dim)
         val here = text.measure(show(value), big); val clear = here.size.width / 2 + 14.dp.toPx()
         fun name(v: Float) { val at = x(v); if (at < -40 || at > size.width + 40) return; val t = text.measure(show(v).replace(ENDLESS, ""), small); val gap = abs(at - mid); val seen = ((gap - clear - t.size.width / 2) / 14.dp.toPx()).coerceIn(0f, 1f) * fade(at)
             if (seen > 0f) drawText(t, Panel.Dim, Offset(at - t.size.width / 2, 17.dp.toPx()), alpha = seen) }
@@ -309,11 +334,38 @@ fun rememberPicture(key: Any?, cached: Boolean = false, load: () -> android.grap
     return img
 }
 
-/** The sample print that ships with each look. */
+/** Scoped to one screen. Personal previews never go into the shared asset cache. */
+class LookPreviews(val live: Boolean, val source: Any, private val render: suspend (Look) -> android.graphics.Bitmap?) {
+    private val gate = Mutex()
+    suspend fun proof(look: Look): ImageBitmap? = gate.withLock {
+        // Space out GPU readbacks and drop tiles scrolled away before their turn.
+        delay(if (live) 68L else 24L)
+        try { render(look)?.asImageBitmap() }
+        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+    }
+}
+
+val LocalPreviews = compositionLocalOf<LookPreviews?> { null }
+
+/** A print appears immediately and gives way to the user's own scene. */
 @Composable
 fun LookPicture(look: Look, modifier: Modifier) {
     val assets = LocalContext.current.assets
-    val img = rememberPicture("look/${look.id}", cached = true) { if (look.mine) null else assets.open("thumbs/${look.id}.webp").use(BitmapFactory::decodeStream) }
+    val previews = LocalPreviews.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var proof by remember(look.id, previews?.source) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(look, previews, lifecycle) {
+        if (previews == null) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            delay(100)
+            do {
+                previews.proof(look)?.let { proof = it }
+                if (previews.live) delay(1450)
+            } while (previews.live)
+        }
+    }
+    val img = proof ?: rememberPicture("look/${look.id}", cached = true) { if (look.mine) null else assets.open("thumbs/${look.id}.webp").use(BitmapFactory::decodeStream) }
     if (img != null) Image(img, null, modifier, contentScale = ContentScale.Crop)
     else Box(modifier.background(Color(look.box)), contentAlignment = Alignment.Center) { Text(look.name.take(1), color = Color(look.ink), style = Type.Title) }
 }
@@ -323,12 +375,12 @@ fun LookPicture(look: Look, modifier: Modifier) {
 @Composable
 fun LookTile(look: Look, picked: Boolean, starred: Boolean, onClick: () -> Unit, onStar: () -> Unit) {
     val a = LocalAccent.current; val spring by animateFloatAsState(if (picked) 1f else 0f, spring(0.6f, 500f), label = "tile"); val grow = spring.coerceAtLeast(0f); val source = remember { MutableInteractionSource() }
-    Column(Modifier.width(66.dp).combinedClickable(source, null, role = Role.RadioButton, onLongClickLabel = if (starred) "Remove star" else "Star", onLongClick = onStar, onClick = onClick).semantics { selected = picked; contentDescription = look.name }, horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(62.dp).gives(source).border((2 * grow).dp, if (picked) a.colour else Color.Transparent, PrintShape).padding((4 * grow).dp).clip(PrintShape)) {
+    Column(Modifier.width(77.dp).combinedClickable(source, null, role = Role.RadioButton, onLongClickLabel = if (starred) "Remove star" else "Star", onLongClick = onStar, onClick = onClick).semantics { selected = picked; contentDescription = look.name }, horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(70.dp, 60.dp).gives(source).border((2 * grow).dp, if (picked) a.colour else Color.Transparent, PrintShape).padding((4 * grow).dp).clip(PrintShape)) {
             LookPicture(look, Modifier.fillMaxSize())
             if (starred) Icon(Glyphs.StarOn, null, Modifier.align(Alignment.TopEnd).padding(3.dp).size(13.dp), tint = Color.White)
         }
-        Text(look.name, Modifier.padding(top = 4.dp), color = if (picked) Panel.Ink else Panel.Dim, style = Type.Label.copy(fontSize = 10.5.sp, letterSpacing = 0.sp, fontWeight = null), maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        Text(look.name, Modifier.padding(top = 4.dp), color = if (picked) Panel.Ink else Panel.Dim, style = Type.Label.copy(fontSize = 11.sp, letterSpacing = 0.sp), maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
     }
 }
 
@@ -352,7 +404,7 @@ fun LookStrip(shelf: Shelf, picked: String, stars: Set<String>, onPick: (Look) -
     LazyRow(modifier.fillMaxWidth(), state, PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
         itemsIndexed(shelf.looks, key = { _, l -> "${l.first}/${l.second.id}" }) { i, (family, l) ->
             Row { // a bar in the family's colour stands where a new one starts
-                if (i == 0 || shelf.looks[i - 1].first != family) Box(Modifier.padding(end = 5.dp, start = if (i == 0) 0.dp else 6.dp).width(3.dp).height(62.dp).clip(PillShape).background(Tab.of(family)))
+                if (i == 0 || shelf.looks[i - 1].first != family) Box(Modifier.padding(end = 5.dp, start = if (i == 0) 0.dp else 6.dp).width(3.dp).height(60.dp).clip(PillShape).background(Tab.of(family)))
                 LookTile(l, l.id == picked, l.id in stars, { onPick(l) }, { onStar(l) })
             }
         }
@@ -401,20 +453,21 @@ fun CardKey(label: String, onClick: () -> Unit) = Box(Modifier.heightIn(min = 48
 /** The bar across the top of every screen that isn't the camera. */
 @Composable
 fun TopBar(title: String, back: String, onBack: () -> Unit, icon: ImageVector = Glyphs.Back, keys: @Composable RowScope.() -> Unit = {}) =
-    Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().height(62.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Key(icon, back, onBack); Text(title, Modifier.weight(1f).padding(start = 4.dp).semantics { heading() }, style = Type.Title, maxLines = 1, overflow = TextOverflow.Ellipsis); keys()
     }
 
 /** A line of text with an on and off beside it. */
 @Composable
-fun Switch(label: String, note: String?, on: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+fun Switch(label: String, note: String?, on: Boolean, enabled: Boolean = true, leading: ImageVector? = null, onChange: (Boolean) -> Unit) {
     val a = LocalAccent.current; val view = LocalView.current
-    Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = { view.tick(); onChange(it) }).alpha(if (enabled) 1f else 0.45f).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).padding(end = 16.dp)) { Text(label); if (note != null) Text(note, color = Panel.Dim, style = Type.Small) }
+    Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = { view.tick(); view.cue(); onChange(it) }).alpha(if (enabled) 1f else 0.45f).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (leading != null) { ToolBadge(leading); Spacer(Modifier.width(12.dp)) }
+        Column(Modifier.weight(1f).padding(end = 16.dp)) { Text(label, style = Type.Strong); if (note != null) Text(note, Modifier.padding(top = 3.dp), color = Panel.Dim, style = Type.Small) }
         val x by animateFloatAsState(if (on) 1f else 0f, spring(0.65f, 700f), label = "switch"); val back by animateColorAsState(if (on) a.colour else Panel.Lift, label = "switch")
         Canvas(Modifier.size(width = 46.dp, height = 28.dp)) {
             drawRoundRect(back, cornerRadius = CornerRadius(size.height / 2))
-            drawCircle(if (on) a.on else Panel.Dim, size.height / 2 - 5.dp.toPx(), Offset(size.height / 2 + (size.width - size.height) * x, size.height / 2))
+            drawCircle(if (on) a.on else Panel.Dim, size.height / 2 - 3.dp.toPx(), Offset(size.height / 2 + (size.width - size.height) * x, size.height / 2))
         }
     }
 }
@@ -423,4 +476,24 @@ fun Switch(label: String, note: String?, on: Boolean, enabled: Boolean = true, o
 fun Modifier.registration(colour: Color = Color.White.copy(alpha = 0.55f)) = drawBehind {
     val r = 5.dp.toPx(); val inset = 14.dp.toPx(); val w = 1.dp.toPx()
     for (x in listOf(inset, size.width - inset)) for (y in listOf(inset, size.height - inset)) { drawLine(colour, Offset(x - r, y), Offset(x + r, y), w); drawLine(colour, Offset(x, y - r), Offset(x, y + r), w) }
+}
+
+/** Animate only a deliberate tap. Swiping past a saved look should stay quiet. */
+@Composable
+internal fun FavouriteKey(starred: Boolean, remove: String, add: String, ink: Color, saved: Color, toggle: () -> Unit) {
+    val pop = remember { Animatable(0f) }
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    Key(if (starred) Glyphs.StarOn else Glyphs.Star, if (starred) remove else add, {
+        view.tick()
+        toggle()
+        scope.launch {
+            pop.snapTo(1f)
+            pop.animateTo(0f, spring(.42f, 480f))
+        }
+    }, Modifier.graphicsLayer {
+        rotationZ = -23f * pop.value
+        scaleX = 1 + .18f * pop.value
+        scaleY = scaleX
+    }, tint = if (starred) saved else ink)
 }

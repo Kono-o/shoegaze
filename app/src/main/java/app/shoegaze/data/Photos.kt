@@ -4,6 +4,9 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.graphics.ColorSpace
 import android.graphics.Matrix
 import android.media.MediaScannerConnection
@@ -20,11 +23,15 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 object Photos {
+    fun bounds(file: File): BitmapFactory.Options = BitmapFactory.Options().apply {
+        inJustDecodeBounds = true
+        BitmapFactory.decodeFile(file.path, this)
+        check(outWidth > 0 && outHeight > 0) { "That file isn't a photo Shoegaze can open" }
+    }
+
     /** Loads upright, no larger than [maxLong] on its long side. */
     fun decode(file: File, maxLong: Int): Bitmap {
-        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.path, o)
-        check(o.outWidth > 0) { "That file isn't a photo Shoegaze can open" }
+        val o = bounds(file)
         var sample = 1
         while (max(o.outWidth, o.outHeight) / (sample * 2) >= maxLong) sample *= 2
         val raw = checkNotNull(BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply {
@@ -54,26 +61,89 @@ object Photos {
         SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).parse(e.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL) ?: return null)?.time
     }.getOrNull()
 
-    /** Writes a finished JPEG to Pictures/Shoegaze and returns its address. */
-    fun saveToGallery(context: Context, b: Bitmap, takenAt: Long, from: File? = null, keepPlace: Boolean = false, motion: File? = null, motionAt: Long = 0, to: Uri? = null): Uri {
-        val moving = motion != null && motion.length() > 0; val name = nameFor(if (moving) "MP.jpg" else "jpg") // the ending galleries look for
+    /** Writes a finished photo to Pictures/Shoegaze and returns its address. */
+    fun saveToGallery(context: Context, b: Bitmap, takenAt: Long, from: File? = null, keepPlace: Boolean = false, motion: File? = null, motionAt: Long = 0, to: Uri? = null, output: PhotoOutput = PhotoOutput(), lookName: String? = null): Uri {
+        val moving = motion != null && motion.length() > 0
+        val format = if (moving || to != null) PhotoFormat.Jpeg else output.format
+        val name = nameFor(if (moving) "MP.jpg" else format.extension) // the ending galleries look for
         val temp = File(context.cacheDir, name)
         try {
-            temp.outputStream().use { check(b.compress(Bitmap.CompressFormat.JPEG, 96, it)) { "Couldn't write the photo" } }
-            ExifInterface(temp).apply {
-                val date = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date(takenAt))
-                setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, date); setAttribute(ExifInterface.TAG_DATETIME, date)
-                setAttribute(ExifInterface.TAG_SOFTWARE, "Shoegaze")
-                from?.let { f -> runCatching { ExifInterface(f) }.getOrNull() }?.let { old ->
-                    for (t in SHOT_TAGS) old.getAttribute(t)?.let { setAttribute(t, it) }
-                    if (keepPlace) old.latLong?.let { setLatLong(it[0], it[1]) }
-                }
-                saveAttributes()
-            }
-            if (moving) MotionPhoto.join(temp, motion!!, motionAt)
+            // Only mark the disposable finished bitmap. Caller-owned captures,
+            // roll originals and DNG files must stay untouched.
+            val settings = Settings.from(context.getSharedPreferences("camera", Context.MODE_PRIVATE))
+            if (to == null && settings.watermark) mark(b, settings.author, settings.badge.bitmap(context))
+            encode(b, output.copy(format = format), temp)
+            writeMetadata(temp, from, takenAt, settings, keepPlace, lookName, to == null)
+            if (moving) MotionPhoto.join(temp, motion, motionAt)
             if (to != null) { checkNotNull(context.contentResolver.openOutputStream(to)) { "The other app's file couldn't be written" }.use { o -> temp.inputStream().use { it.copyTo(o) } }; return to }
-            return publish(context, temp, name, "image/jpeg")
+            return publish(context, temp, name, format.mime)
         } finally { temp.delete() }
+    }
+
+    internal fun writeMetadata(target: File, from: File?, time: Long, settings: Settings, keepPlace: Boolean,
+                               lookName: String?, personal: Boolean = true) {
+        val m = settings.metadata
+        if (!m.enabled) return
+        val out = ExifInterface(target)
+        if (m.date) {
+            val date = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date(time))
+            out.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, date)
+            out.setAttribute(ExifInterface.TAG_DATETIME, date)
+        }
+        if (m.software) out.setAttribute(ExifInterface.TAG_SOFTWARE, "Shoegaze")
+        if (m.look && !lookName.isNullOrBlank()) out.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, "Look: $lookName")
+        if (personal && m.credit) {
+            if (settings.author.isNotBlank()) out.setAttribute(ExifInterface.TAG_ARTIST, settings.author.trim())
+            if (m.rights.isNotBlank()) out.setAttribute(ExifInterface.TAG_COPYRIGHT, m.rights.trim())
+        }
+        if (from != null && (m.device || m.exposure || (keepPlace && m.location))) {
+            runCatching { ExifInterface(from) }.getOrNull()?.let { old ->
+                fun copy(tags: List<String>) = tags.forEach { t -> old.getAttribute(t)?.let { out.setAttribute(t, it) } }
+                if (m.device) copy(DEVICE_TAGS)
+                if (m.exposure) copy(SHOT_TAGS)
+                if (keepPlace && m.location) old.latLong?.let { out.setLatLong(it[0], it[1]) }
+            }
+        }
+        out.saveAttributes()
+    }
+
+    internal fun mark(image: Bitmap, author: String = "", charm: Bitmap? = null) {
+        if (!image.isMutable) return
+        val unit = minOf(image.width, image.height) / 1000f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xBFFFFFFF.toInt()
+            textSize = 17f * unit
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            letterSpacing = .19f
+            setShadowLayer(2.5f * unit, 0f, unit, 0x88000000.toInt())
+        }
+        val canvas = Canvas(image)
+        val y = image.height - 33f * unit
+        if (charm != null) {
+            canvas.drawBitmap(charm, null, android.graphics.RectF(20f * unit, y - 21f * unit, 62f * unit, y + 21f * unit),
+                Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha = 188 })
+            charm.recycle()
+        }
+        val label = if (author.isBlank()) "SHOEGAZE" else "Shoegaze  /  " + author.trim()
+        if (author.isNotBlank()) paint.letterSpacing = .045f
+        paint.textSize *= minOf(1f, 335f * unit / paint.measureText(label).coerceAtLeast(1f))
+        canvas.drawText(label, (if (charm == null) 27f else 66f) * unit, y - (paint.ascent() + paint.descent()) / 2, paint)
+    }
+
+    @Suppress("DEPRECATION")
+    internal fun encode(b: Bitmap, output: PhotoOutput, target: File) {
+        val codec = when (output.format) {
+            PhotoFormat.Jpeg -> Bitmap.CompressFormat.JPEG
+            PhotoFormat.Png -> Bitmap.CompressFormat.PNG
+            PhotoFormat.WebP -> if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.WEBP
+        }
+        // Paper borders can extend beyond the rendered photo.
+        val scale = output.size.edge.toFloat() / max(b.width, b.height)
+        val print = if (scale >= 1f) b else Bitmap.createScaledBitmap(b,
+            (b.width * scale).roundToInt().coerceAtLeast(1), (b.height * scale).roundToInt().coerceAtLeast(1), true)
+        try {
+            target.outputStream().use { check(print.compress(codec, output.quality, it)) { "Couldn't write the photo" } }
+        } finally { if (print !== b) print.recycle() }
     }
 
     fun nameFor(ext: String) = "shoegaze-${SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())}-${(100..999).random()}.$ext"
@@ -109,7 +179,9 @@ object Photos {
     fun turned(b: Bitmap, degrees: Int): Bitmap = if (degrees % 360 == 0) b else Bitmap.createBitmap(b, 0, 0, b.width, b.height, Matrix().apply { postRotate(degrees.toFloat()) }, true)
 
     /** What the camera did for this shot, kept on the finished copy. Where it was is a separate choice. */
-    private val SHOT_TAGS = listOf(ExifInterface.TAG_MAKE, ExifInterface.TAG_MODEL, ExifInterface.TAG_F_NUMBER, ExifInterface.TAG_EXPOSURE_TIME,
+    private val DEVICE_TAGS = listOf(ExifInterface.TAG_MAKE, ExifInterface.TAG_MODEL, ExifInterface.TAG_LENS_MODEL, ExifInterface.TAG_LENS_MAKE)
+    private val SHOT_TAGS = listOf(ExifInterface.TAG_FLASH, ExifInterface.TAG_WHITE_BALANCE, ExifInterface.TAG_EXPOSURE_BIAS_VALUE,
+        ExifInterface.TAG_METERING_MODE, ExifInterface.TAG_F_NUMBER, ExifInterface.TAG_EXPOSURE_TIME,
         ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, ExifInterface.TAG_FOCAL_LENGTH, ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM)
 
     /** Largest centred crop of a [w] x [h] photo with this shape. [portraitAspect] is width / height held upright. */

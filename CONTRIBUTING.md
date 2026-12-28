@@ -2,7 +2,7 @@
 
 1. Run `npm run lab` and open a photo of your own. Try a face, a bright sky and a night street before you trust a look.
 2. Start from the nearest look, move the sliders, then press **Copy look**.
-3. Paste the line into `engine/looks.json`. Give it an `id`, a `name`, a one-line `blurb` and two box colours: `[background, ink]`.
+3. Paste the line into `engine/looks.json`. Replace `shared` with a unique `id` and `mine` with a catalogue `cat`. Choose an `era`, a `name`, a one-line `blurb` and two box colours `[background, ink]`. Tune built-in looks at full strength.
 4. Run these:
 
    ```sh

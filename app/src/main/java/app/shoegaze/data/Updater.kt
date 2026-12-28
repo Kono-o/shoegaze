@@ -57,6 +57,7 @@ fun newer(candidate: String, than: String): Boolean {
 
 sealed interface UpdateStep {
     data object Idle : UpdateStep
+    data object Checking : UpdateStep
     data class Offer(val release: Release) : UpdateStep
     data class Fetching(val release: Release, val part: Float) : UpdateStep
     /** Android wants a yes in its own settings before an app may install things. */
@@ -75,15 +76,18 @@ class Updater(private val context: Context, private val prefs: SharedPreferences
     /** [asked] means the user pressed the button, so "nothing new" and failures are worth saying. */
     fun check(asked: Boolean, say: (String) -> Unit = {}) {
         if (job?.isActive == true || step.value !is UpdateStep.Idle) return
+        if (asked) step.value = UpdateStep.Checking
         job = scope.launch {
             try {
                 val c = open(BuildConfig.FEED).apply { setRequestProperty("Accept", "application/vnd.github+json") }
                 val text = try { when (c.responseCode) { 200 -> c.inputStream.use { it.readNBytesCompat(512 * 1024) }.decodeToString(); 404 -> null; else -> error("GitHub answered ${c.responseCode}") } } finally { c.disconnect() }
+                ensureActive()
                 val r = text?.let { releaseFrom(it, BuildConfig.TRUSTED) }
                 if (r == null || !newer(r.version, BuildConfig.VERSION_NAME)) { file.delete(); if (asked) say("You have the newest version") }
                 else if (asked || prefs.getString("skipped", null) != r.version) step.value = UpdateStep.Offer(r)
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { Log.w("Shoegaze", "update check", e); if (asked) say("Couldn't reach GitHub. Check your connection and try again.") }
+            catch (e: Exception) { Log.w("Shoegaze", "update check", e); if (asked && step.value == UpdateStep.Checking) say("Couldn't reach GitHub. Check your connection and try again.") }
+            finally { if (asked) step.compareAndSet(UpdateStep.Checking, UpdateStep.Idle) }
         }
     }
 

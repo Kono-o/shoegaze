@@ -1,179 +1,424 @@
 package app.shoegaze.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PageSize
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.shoegaze.engine.EngineData
 import app.shoegaze.engine.Look
-import kotlinx.coroutines.launch
-import kotlin.math.absoluteValue
+import app.shoegaze.engine.Recipe
+import app.shoegaze.engine.lookOf
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlinx.coroutines.flow.drop
 
-/**
- * Every look as a camera on a table: its own body, a print from it and its neighbours' prints underneath.
- * Swipe the camera or tap a print to move along; the row at the bottom has all of them.
- */
+/** The existing GL surface stays visible behind this overlay. Only Apply updates the saved recipe. */
 @Composable
-fun LookPicker(data: EngineData, looks: List<Look>, picked: String, stars: Set<String>, onPick: (Look) -> Unit, onStar: (Look) -> Unit, onSurprise: () -> Unit, onClose: () -> Unit) {
-    val shelf = rememberShelf(data.categories, looks, stars); val view = LocalView.current
-    var family by remember { mutableStateOf(shelf.looks.firstOrNull { it.second.id == picked && it.first != STARRED }?.first ?: shelf.families.first().first) }
-    val at = shelf.looks.indexOfFirst { it.first == family && it.second.id == picked }.let { i -> if (i >= 0) i else shelf.looks.indexOfFirst { it.second.id == picked } }.coerceAtLeast(0)
-    val look = shelf.looks[at].second
-    // Moving along the row carries on into the next family.
-    fun go(i: Int) { val (f, l) = shelf.looks[(i + shelf.looks.size) % shelf.looks.size]; family = f; view.tick(); onPick(l) }
-    LaunchedEffect(shelf, picked) { if (shelf.looks.none { it.first == family && it.second.id == picked }) shelf.looks.firstOrNull { it.second.id == picked && it.first != STARRED }?.let { family = it.first } }
-    BackHandler(onBack = onClose)
-    Column(Modifier.fillMaxSize().background(Panel.Black).dots().clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null, enabled = false) {}.safeDrawingPadding()) {
-        Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Tabs(shelf.families, family, { f -> go(shelf.looks.indexOfFirst { it.first == f }) }, Modifier.weight(1f), colour = Tab::of)
+fun LookPicker(data: EngineData, looks: List<Look>, recipe: Recipe, stars: Set<String>, onStar: (Look) -> Unit,
+               onPreview: (Recipe?) -> Unit, editing: Boolean = false, turn: Int = 0, finish: (Recipe?) -> Unit) {
+    val start = remember { recipe }
+    val available = remember(looks, start) {
+        if (looks.any { it.id == start.look }) looks else listOf(data.lookOf(start)) + looks
+    }
+    val codes = remember(available) {
+        // A look keeps its catalogue number when it moves into Favourites or search.
+        available.groupBy { it.cat }.flatMap { (family, items) ->
+            items.mapIndexed { i, look -> look.id to family.take(2).uppercase() + (i + 1).toString().padStart(2, '0') }
+        }.toMap()
+    }
+    val pull = remember { mutableFloatStateOf(0f) }
+    var byEra by remember { mutableStateOf(false) }
+    val standard = rememberShelf(data.categories, available, stars)
+    val decades = remember(available) {
+        val groups = available.groupBy { it.era }.toSortedMap(compareBy { if (it == "Pre-1950") "0" else it })
+        Shelf(groups.flatMap { (era, list) -> list.map { era to it } }, groups.keys.map { it to it })
+    }
+    val shelf = if (byEra) decades else standard
+    var chosen by remember { mutableStateOf(start) }
+    var family by remember { mutableStateOf(data.lookOf(start).cat) }
+    var search by remember { mutableStateOf(false) }
+    var comparing by remember { mutableStateOf(false) }
+    val view = LocalView.current
+    val current = data.lookOf(chosen)
+    val active = if (byEra) current.era else if (family == STARRED && current.id in stars) STARRED else current.cat
+    // A finger can cross a collection boundary without having to reach the tabs.
+    val favourites = active == STARRED
+    val collection = remember(shelf, favourites) {
+        shelf.looks.filter { (it.first == STARRED) == favourites }.map { it.second }
+    }
+    val index = collection.indexOfFirst { it.id == current.id }.coerceAtLeast(0)
+    val preview by rememberUpdatedState(onPreview)
+    val sideways = abs(turn) == 90
+    val shown = if (comparing) start else chosen
+    LaunchedEffect(shown) { preview(shown.takeUnless { it == start }) }
+    DisposableEffect(Unit) { onDispose { preview(null) } }
+
+    fun choose(look: Look, category: String = look.cat) {
+        family = category
+        comparing = false
+        chosen = if (look.id == start.look) start else start.load(look)
+        view.tick()
+    }
+
+    fun finishPicking(accept: Boolean) {
+        finish(if (accept) chosen else null)
+        preview(null)
+        if (accept) view.land()
+    }
+
+    BackHandler { if (search) search = false else finishPicking(false) }
+    val category: (String) -> Unit = { id ->
+        if (id != active) shelf.looks.firstOrNull { it.first == id }?.let { choose(it.second, id) }
+    }
+    val shuffle = {
+        available.filter { it.id != current.id && it.id != "clean" }.randomOrNull()?.let { choose(it) }
+        Unit
+    }
+    @Composable fun header() {
+        Row(Modifier.fillMaxWidth().height(56.dp).background(Panel.Black).padding(start = 4.dp, end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Key(Glyphs.Close, "Cancel look", { finishPicking(false) }, Modifier.width(if (sideways) 40.dp else 48.dp))
+            if (!sideways) Box(Modifier.weight(1f)) {
+                Row(Modifier.clip(PillShape).background(Panel.Raise).clickable(role = Role.Button) {
+                    byEra = !byEra
+                    family = current.cat
+                    view.tick()
+                }.semantics { contentDescription = if (byEra) "Browse by category" else "Browse by era" }
+                    .height(44.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (byEra) "Era" else "Looks", style = Type.Strong, maxLines = 1)
+                    Icon(Glyphs.Down, null, Modifier.size(16.dp))
+                }
+            }
+            Key(Glyphs.Shuffle, "Surprise me", shuffle, Modifier.width(if (sideways) 40.dp else 48.dp))
+            Key(Glyphs.Search, "Search looks", { search = true }, Modifier.width(if (sideways) 40.dp else 48.dp))
+            if (sideways) Spacer(Modifier.weight(1f))
+            Pill(if (sideways) "Use" else "Use look", { finishPicking(true) }, Modifier.height(46.dp)
+                .semantics { contentDescription = "Use ${current.name}" }, strong = true)
         }
-        Table(shelf, at, ::go, Modifier.weight(1f).fillMaxWidth())
-        Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            AnimatedContent(look, transitionSpec = { fadeIn(tween(200, 60)) togetherWith fadeOut(tween(80)) }, label = "name") { l ->
-                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(l.name, Modifier.semantics { heading() }, style = Type.Hero, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(l.blurb, Modifier.heightIn(min = 42.dp).padding(top = 4.dp), color = Panel.Dim, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+    @Composable fun tray(modifier: Modifier) {
+        Column(modifier.background(Panel.Black), verticalArrangement = Arrangement.SpaceEvenly) {
+            ProofLabel(current, sideways, current.id in stars, pull, { onStar(current) })
+            Tabs(shelf.families, active, category, colour = Tab::of)
+            key(favourites, byEra) {
+                FilmRail(collection, index, stars, codes) { choose(it, if (favourites) STARRED else it.cat) }
+            }
+        }
+    }
+    @Composable fun window(modifier: Modifier) {
+        ComparisonWindow(comparing, pull, { comparing = it }, { delta ->
+            if (collection.isNotEmpty()) {
+                val look = collection[(index + delta).mod(collection.size)]
+                choose(look, if (favourites) STARRED else look.cat)
+            }
+        }, modifier)
+    }
+    CompositionLocalProvider(LocalTurn provides 0f) {
+        // Catch touches in the margins too, so they never adjust the editor underneath.
+        Box(Modifier.fillMaxSize().pointerInput(Unit) {
+            awaitPointerEventScope { while (true) awaitPointerEvent() }
+        }.safeDrawingPadding().then(if (sideways) Modifier.turned(turn) else Modifier)) {
+            if (search) {
+                LookSearch(available, data, { search = false }) {
+                    search = false
+                    choose(it)
+                }
+            } else if (sideways) {
+                Row(Modifier.fillMaxSize()) {
+                    if (turn > 0) window(Modifier.weight(1f).fillMaxHeight())
+                    Column(Modifier.width(232.dp).fillMaxHeight()) {
+                        header()
+                        tray(Modifier.weight(1f).fillMaxWidth())
+                    }
+                    if (turn < 0) window(Modifier.weight(1f).fillMaxHeight())
+                }
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    header()
+                    window(Modifier.weight(1f).fillMaxWidth())
+                    tray(Modifier.fillMaxWidth().height(if (editing) 298.dp else 232.dp))
                 }
             }
         }
-        Gap(14.dp)
-        LookStrip(shelf, picked, stars, { l -> go(shelf.looks.withIndex().filter { it.value.second.id == l.id }.minBy { (it.index - at).absoluteValue }.index) }, onStar)
-        Row(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            Key(if (look.id in stars) Glyphs.StarOn else Glyphs.Star, if (look.id in stars) "Remove star" else "Star this look", { onStar(look) }, tint = if (look.id in stars) LocalAccent.current.colour else Panel.Ink)
-            val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-            Box(Modifier.size(58.dp).gives(source).clip(CircleShape).background(Panel.Ink).clickable(source, null, role = Role.Button, onClick = onClose).semantics { contentDescription = "Use ${look.name}" }, contentAlignment = Alignment.Center) { Icon(Glyphs.Down, null, Modifier.size(26.dp), tint = Panel.Black) }
-            Key(Glyphs.Dice, "Surprise me", onSurprise)
-        }
     }
 }
 
-/** The camera, with prints fanned out behind it. */
+/** A touch anywhere on the picture can compare or advance. Delaying compare keeps swipes flicker-free. */
 @Composable
-private fun Table(shelf: Shelf, at: Int, go: (Int) -> Unit, modifier: Modifier) {
-    val pull = remember { Animatable(0f) }; val scope = rememberCoroutineScope(); var way by remember { mutableIntStateOf(1) }
-    val hop by rememberUpdatedState(go); val here by rememberUpdatedState(at)
-    BoxWithConstraints(modifier.draggable(rememberDraggableState { d -> scope.launch { pull.snapTo(pull.value + d) } }, Orientation.Horizontal, onDragStopped = { v ->
-        val by = if (pull.value + v * 0.12f < -90) 1 else if (pull.value + v * 0.12f > 90) -1 else 0
-        if (by != 0) { way = by; hop(here + by) }; scope.launch { pull.animateTo(0f, spring(0.7f, 380f)) }
-    }), contentAlignment = Alignment.Center) {
-        val n = shelf.looks.size; val unit = minOf(maxWidth * 0.72f, maxHeight * 0.62f); val print = unit * 0.62f
-        fun print(i: Int) = shelf.looks[(i + n) % n].second
-        for ((by, x, y, tilt) in listOf(listOf(-1f, -0.54f, -0.24f, -13f), listOf(1f, 0.54f, -0.20f, 12f), listOf(0f, 0.02f, -0.44f, -3f))) {
-            val i = at + by.toInt()
-            AnimatedContent(print(i), Modifier.offset(unit * x, unit * y).graphicsLayer { rotationZ = tilt + pull.value * 0.012f * (1 + by * 0.5f); translationX = pull.value * (0.25f + 0.15f * by.absoluteValue) },
-                transitionSpec = { (fadeIn(tween(160)) + scaleIn(spring(0.62f, 420f), 0.7f)) togetherWith (fadeOut(tween(110)) + scaleOut(targetScale = 0.9f)) }, label = "print", contentKey = { it.id }) { l ->
-                Box(Modifier.shadow(10.dp, PrintShape).background(Color(0xFFF1EFE9)).then(if (by == 0f) Modifier else Modifier.clickable(role = Role.Button, onClickLabel = "Use ${l.name}") { way = by.toInt(); go(i) }).padding(5.dp).semantics { contentDescription = if (by == 0f) "A print from ${l.name}" else l.name }) {
-                    LookPicture(l, Modifier.size(print, print))
+private fun ComparisonWindow(comparing: Boolean, pull: MutableFloatState, compare: (Boolean) -> Unit, advance: (Int) -> Unit, modifier: Modifier) {
+    val move by rememberUpdatedState(advance)
+    val hold by rememberUpdatedState(compare)
+    val before by rememberUpdatedState(comparing)
+    var held by remember { mutableStateOf(false) }
+    val view = LocalView.current
+    Box(modifier.pointerInput(Unit) {
+        awaitEachGesture {
+            val first = awaitFirstDown()
+            first.consume()
+            // Delay the before frame until the finger has settled, then restore on release.
+            val point = withTimeoutOrNull(230) {
+                var change = first
+                while (change.pressed && (change.position - first.position).getDistance() < viewConfiguration.touchSlop) {
+                    change = awaitPointerEvent().changes.firstOrNull { it.id == first.id } ?: break
+                    change.consume()
+                }
+                change
+            }
+            if (point == null) {
+                view.tick()
+                held = true
+                hold(true)
+                try { waitForUpOrCancellation() } finally {
+                    held = false
+                    hold(false)
+                }
+            } else {
+                var end: androidx.compose.ui.input.pointer.PointerInputChange = point
+                try {
+                    while (end.pressed) {
+                        pull.floatValue = ((end.position.x - first.position.x) / (size.width * .32f)).coerceIn(-1f, 1f)
+                        end = awaitPointerEvent().changes.firstOrNull { it.id == first.id } ?: break
+                        end.consume()
+                    }
+                } finally { pull.floatValue = 0f }
+                val delta = end.position - first.position
+                if (abs(delta.x) > maxOf(size.width * 0.1f, abs(delta.y))) {
+                    move(if (delta.x < 0f) 1 else -1)
+                } else if (delta.getDistance() < viewConfiguration.touchSlop) {
+                    view.tick()
+                    hold(!before)
                 }
             }
         }
-        AnimatedContent(shelf.looks[at].second, Modifier.offset(y = unit * 0.36f).graphicsLayer { translationX = pull.value * 0.8f; rotationZ = pull.value * 0.01f }, contentKey = { it.id }, transitionSpec = {
-            (slideInHorizontally(spring(0.72f, 330f)) { it / 2 * way } + fadeIn(tween(140))) togetherWith (slideOutHorizontally(tween(180)) { -it / 2 * way } + fadeOut(tween(120)))
-        }, label = "camera") { l -> CameraDrawing(l, Modifier.size(unit, unit * 0.8f)) }
+    }.semantics {
+        role = Role.Button
+        contentDescription = "Compare with previous look"
+        stateDescription = if (comparing) "Before" else "Preview"
+        onClick { compare(!comparing); true }
+    }, contentAlignment = Alignment.BottomCenter) {
+        Row(Modifier.padding(bottom = 32.dp).clip(PillShape).background(Color.Black.copy(alpha = 0.68f))
+            .padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(Glyphs.Compare, null, Modifier.size(16.dp))
+            Text(if (!comparing) "Hold to compare" else if (held) "Before" else "Before · Tap to return", style = Type.Label)
+        }
     }
 }
-private val STRIPES = listOf(Color(0xFFE5533D), Color(0xFFF2B233), Color(0xFF5DA271), Color(0xFF4C7DB8))
-private enum class Build { Reflex, Compact, Movie, Toy, Instant, Box }
 
-/** A camera that could have taken it, in the colours of the look's own packaging. No two families are built alike. */
+/** A film strip that stops on a single frame. Only the settled frame goes to the renderer. */
 @Composable
-fun CameraDrawing(look: Look, modifier: Modifier) = Canvas(modifier) {
-    val kind = when (look.cat) { "digicam", "feed" -> Build.Compact; "cine" -> Build.Movie; "toy" -> Build.Toy; "instant" -> Build.Instant; "dream", "odd", "art" -> Build.Box; else -> Build.Reflex }
-    val odd = look.id.hashCode().absoluteValue
-    val skin = lerp(Color(look.box), Color(0xFF6D7074), 0.10f).let { if (it.red + it.green + it.blue < 0.35f) lerp(it, Color.White, 0.13f) else it }; val ink = Color(look.ink)
-    val w = size.width; val h = size.height; val metal = Color(0xFFC9CBCB); val dark = Color(0xFF17181A)
-    drawOval(Brush.radialGradient(listOf(Color.Black.copy(alpha = 0.85f), Color.Transparent), Offset(w / 2, h * 0.95f), w * 0.5f), Offset(0f, h * 0.86f), Size(w, h * 0.18f))
-    when (kind) {
-        Build.Reflex -> {
-            block(metal, w * 0.33f, h * 0.10f, w * 0.34f, h * 0.24f, 0.035f); knob(metal, w * 0.13f, h * 0.2f, w * 0.13f, h * 0.10f); knob(metal, w * 0.75f, h * 0.18f, w * 0.11f, h * 0.12f)
-            block(metal, w * 0.05f, h * 0.28f, w * 0.90f, h * 0.60f, 0.05f); block(skin, w * 0.05f, h * 0.42f, w * 0.90f, h * 0.33f, 0.012f)
-            plate(ink, skin, w * 0.40f, h * 0.17f, w * 0.20f, h * 0.06f); lens(Offset(w * 0.5f, h * 0.60f), w * 0.225f, metal, ink)
+private fun FilmRail(looks: List<Look>, at: Int, stars: Set<String>, codes: Map<String, String>, pick: (Look) -> Unit) {
+    if (looks.isEmpty()) return
+    val pager = rememberPagerState(initialPage = at) { looks.size }
+    val latest by rememberUpdatedState(pick)
+    val selectedIndex by rememberUpdatedState(at)
+    LaunchedEffect(at, looks) {
+        if (abs(pager.currentPage - at) > 5) pager.scrollToPage(at)
+        else if (pager.currentPage != at) pager.animateScrollToPage(at)
+    }
+    LaunchedEffect(pager, looks) {
+        snapshotFlow { pager.settledPage }.drop(1).collect { position ->
+            if (position != selectedIndex && !pager.isScrollInProgress) looks.getOrNull(position)?.let(latest)
         }
-        Build.Compact -> {
-            block(metal, w * 0.68f, h * 0.18f, w * 0.13f, h * 0.08f, 0.02f)
-            block(skin, w * 0.05f, h * 0.24f, w * 0.90f, h * 0.62f, if (odd % 2 == 0) 0.05f else 0.11f); block(lerp(skin, Color.White, 0.28f), w * 0.05f, h * 0.24f, w * 0.22f, h * 0.62f, if (odd % 2 == 0) 0.05f else 0.11f)
-            block(Color(0xFFF4F1E4), w * 0.70f, h * 0.31f, w * 0.17f, h * 0.09f, 0.015f); block(dark, w * 0.35f, h * 0.31f, w * 0.09f, h * 0.07f, 0.012f)
-            plate(ink, skin, w * 0.09f, h * 0.75f, w * 0.14f, h * 0.045f); lens(Offset(w * 0.57f, h * 0.60f), w * 0.185f, metal, ink)
-        }
-        Build.Movie -> {
-            for (x in listOf(0.36f, 0.66f)) { val c = Offset(w * x, h * 0.24f); val r = w * 0.155f; disc(skin, c, r); drawCircle(dark, r * 0.80f, c, style = Stroke(r * 0.16f)); for (i in 0 until 5) { val a = i * 1.2566f + odd % 7; drawCircle(dark, r * 0.17f, c + Offset(kotlin.math.cos(a), kotlin.math.sin(a)) * (r * 0.44f)) } }
-            block(skin, w * 0.22f, h * 0.38f, w * 0.60f, h * 0.44f, 0.04f); block(dark, w * 0.80f, h * 0.44f, w * 0.13f, h * 0.11f, 0.02f); block(metal, w * 0.44f, h * 0.82f, w * 0.16f, h * 0.10f, 0.02f)
-            plate(ink, skin, w * 0.58f, h * 0.71f, w * 0.18f, h * 0.05f); lens(Offset(w * 0.36f, h * 0.60f), w * 0.17f, metal, ink)
-        }
-        Build.Toy -> {
-            block(ink, w * 0.60f, h * 0.10f, w * 0.24f, h * 0.20f, 0.05f); block(Color(0xFFF7F3E2), w * 0.635f, h * 0.14f, w * 0.17f, h * 0.09f, 0.02f)
-            block(skin, w * 0.10f, h * 0.24f, w * 0.80f, h * 0.62f, 0.13f); knob(ink, w * 0.20f, h * 0.19f, w * 0.13f, h * 0.07f)
-            block(dark, w * 0.18f, h * 0.33f, w * 0.13f, h * 0.10f, 0.03f); plate(ink, skin, w * 0.68f, h * 0.74f, w * 0.15f, h * 0.05f); lens(Offset(w * 0.5f, h * 0.60f), w * 0.21f, ink, skin)
-        }
-        Build.Instant -> {
-            block(skin, w * 0.16f, h * 0.06f, w * 0.68f, h * 0.44f, 0.05f); block(dark, w * 0.21f, h * 0.12f, w * 0.40f, h * 0.09f, 0.02f); block(dark, w * 0.67f, h * 0.12f, w * 0.12f, h * 0.10f, 0.015f)
-            block(lerp(skin, Color.Black, 0.16f), w * 0.08f, h * 0.46f, w * 0.84f, h * 0.42f, 0.05f)
-            for (i in 0 until 4) drawRect(STRIPES[i], Offset(w * (0.70f + i * 0.028f), h * 0.46f), Size(w * 0.022f, h * 0.28f))
-            block(dark, w * 0.18f, h * 0.79f, w * 0.64f, h * 0.035f, 0.01f); knob(Color(0xFFD9412F), w * 0.17f, h * 0.55f, w * 0.09f, h * 0.10f); lens(Offset(w * 0.46f, h * 0.49f), w * 0.20f, dark, ink)
-        }
-        Build.Box -> {
-            block(metal, w * 0.38f, h * 0.06f, w * 0.24f, h * 0.06f, 0.02f); block(skin, w * 0.18f, h * 0.10f, w * 0.64f, h * 0.78f, 0.035f); drawRoundRect(ink.copy(alpha = 0.7f), Offset(w * 0.205f, h * 0.133f), Size(w * 0.59f, h * 0.714f), CornerRadius(w * 0.02f), Stroke(w * 0.006f))
-            block(dark, w * 0.27f, h * 0.18f, w * 0.12f, h * 0.10f, 0.012f); block(dark, w * 0.61f, h * 0.18f, w * 0.12f, h * 0.10f, 0.012f); plate(ink, skin, w * 0.41f, h * 0.79f, w * 0.18f, h * 0.035f); lens(Offset(w * 0.5f, h * 0.53f), w * 0.19f, metal, ink)
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().height(96.dp)) {
+        val width = 81.dp
+        val paper = RoundedCornerShape(7.dp)
+        HorizontalPager(pager, Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = (maxWidth - width) / 2),
+            pageSize = PageSize.Fixed(width), key = { looks[it].id }) { i ->
+            val look = looks[i]
+            val on = at == i
+            val stock = Color(look.box)
+            val sheen = remember { Brush.linearGradient(listOf(Color.White.copy(.2f), Color.Transparent, Color.Black.copy(.08f))) }
+            Box(Modifier.size(width, 96.dp).clickable(role = Role.RadioButton) { pick(look) }
+                .semantics { selected = on; contentDescription = look.name }, contentAlignment = Alignment.Center) {
+                Column(Modifier.size(76.dp, 86.dp).graphicsLayer {
+                    val offset = i - pager.currentPage - pager.currentPageOffsetFraction
+                    val side = offset.coerceIn(-1f, 1f)
+                    cameraDistance = 9f
+                    rotationY = -23f * side
+                    rotationZ = 3f * side
+                    scaleY = 1f - .09f * abs(side)
+                    translationX = -5.dp.toPx() * offset
+                    translationY = 5.dp.toPx() * abs(side)
+                }.border(1.6.dp, if (on) Panel.Ink else Color.Transparent, RoundedCornerShape(10.dp))
+                    .padding(4.dp).clip(paper).background(stock)) {
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        LookPicture(look, Modifier.fillMaxSize())
+                        if (look.id in stars) Icon(Glyphs.StarOn, null, Modifier.align(Alignment.TopEnd)
+                            .padding(3.dp).size(18.dp).background(Color.Black.copy(.5f), CircleShape).padding(3.dp))
+                    }
+                    Row(Modifier.fillMaxWidth().height(22.dp).background(sheen).padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        val ink = if (stock.luminance() > .18f) Color.Black else Color.White
+                        Text(codes[look.id].orEmpty(), color = ink, style = Type.Meter, maxLines = 1)
+                        Box(Modifier.size(6.dp).border(1.dp, ink, CircleShape))
+                    }
+                }
+            }
         }
     }
 }
 
-/** A lit slab: bright along the top edge, falling away underneath. */
-private fun DrawScope.block(c: Color, x: Float, y: Float, w: Float, h: Float, round: Float) {
-    val o = Offset(x, y); val s = Size(w, h); val r = CornerRadius(size.width * round)
-    drawRoundRect(Brush.verticalGradient(0f to lerp(c, Color.White, 0.24f), 0.14f to c, 0.72f to lerp(c, Color.Black, 0.16f), 1f to lerp(c, Color.Black, 0.5f), startY = y, endY = y + h), o, s, r)
-    drawRoundRect(Brush.horizontalGradient(0f to Color.White.copy(alpha = 0.16f), 0.18f to Color.Transparent, 0.82f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.34f), startX = x, endX = x + w), o, s, r)
-    drawRoundRect(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.45f), Color.Transparent), y, y + h * 0.4f), o, s, r, style = Stroke(size.width * 0.004f))
+@Composable
+private fun LookSearch(looks: List<Look>, data: EngineData, back: () -> Unit, select: (Look) -> Unit) {
+    var query by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    val accent = LocalAccent.current
+    val matches = remember(looks, query) {
+        val terms = query.lowercase().split(" ").filter { it.isNotBlank() }
+        looks.filter { look ->
+            val category = data.categories.find { it.first == look.cat }?.second ?: "My looks"
+            val text = "${look.name} ${look.era} $category ${look.blurb}".lowercase()
+            terms.all { it in text }
+        }
+    }
+    Column(Modifier.fillMaxSize().background(Panel.Black).clickable(remember {
+        androidx.compose.foundation.interaction.MutableInteractionSource()
+    }, null, enabled = false) {}.imePadding()) {
+        Row(Modifier.fillMaxWidth().height(64.dp).padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Key(Glyphs.Back, "Back to preview", back)
+            BasicTextField(query, { query = it }, Modifier.weight(1f).focusRequester(focus)
+                .semantics { contentDescription = "Find a look" }, singleLine = true,
+                textStyle = Type.Body.copy(color = Panel.Ink), cursorBrush = SolidColor(accent.colour)) { inner ->
+                Box(Modifier.fillMaxWidth().clip(CardShape).background(Panel.Raise).padding(14.dp)) {
+                    if (query.isEmpty()) Text("Search looks, colours, moods", color = Panel.Dim, style = Type.Small)
+                    inner()
+                }
+            }
+            if (query.isNotEmpty()) Key(Glyphs.Close, "Clear search", { query = "" })
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (term in listOf("Warm", "Flash", "2000s", "1990s", "Soft", "Night", "Grain", "Cool")) {
+                val selected = query.equals(term, ignoreCase = true)
+                Pick(term, selected) { query = if (selected) "" else term }
+            }
+        }
+        Text(if (matches.isEmpty()) "No matches. Try a colour or film name." else if (matches.size == 1) "1 look" else "${matches.size} looks",
+            Modifier.padding(horizontal = 16.dp, vertical = 10.dp), style = Type.Small, color = Panel.Dim)
+        LazyVerticalGrid(GridCells.Adaptive(98.dp), contentPadding = PaddingValues(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            items(matches, key = { it.id }) { l ->
+                Column(Modifier.clickable(role = Role.Button) { select(l) }, horizontalAlignment = Alignment.CenterHorizontally) {
+                    LookPicture(l, Modifier.fillMaxWidth().aspectRatio(1f).border(2.dp, Color(l.box), CircleShape).padding(5.dp).clip(CircleShape))
+                    Text(l.name, Modifier.padding(top = 6.dp), style = Type.Label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+    LaunchedEffect(Unit) { focus.requestFocus() }
 }
-private fun DrawScope.knob(c: Color, x: Float, y: Float, w: Float, h: Float) { block(c, x, y, w, h, 0.015f); for (i in 1..6) drawLine(Color.Black.copy(alpha = 0.22f), Offset(x + w * i / 7, y + h * 0.2f), Offset(x + w * i / 7, y + h * 0.95f), size.width * 0.003f) }
-private fun DrawScope.disc(c: Color, o: Offset, r: Float) = drawCircle(Brush.linearGradient(listOf(lerp(c, Color.White, 0.3f), c, lerp(c, Color.Black, 0.45f)), o - Offset(r, r), o + Offset(r, r)), r, o)
-/** Where the maker's name would be. Just a mark, because these makers don't exist. */
-private fun DrawScope.plate(ink: Color, skin: Color, x: Float, y: Float, w: Float, h: Float) {
-    val c = if ((ink.red + ink.green + ink.blue - skin.red - skin.green - skin.blue).absoluteValue < 0.3f) Color.White else ink
-    drawCircle(c, h / 2, Offset(x + h / 2, y + h / 2)); drawRoundRect(c, Offset(x + h * 1.35f, y + h * 0.2f), Size((w - h * 1.35f).coerceAtLeast(h), h * 0.6f), CornerRadius(h))
+
+/** A printed stock label that rocks with a swipe and settles as the new frame loads. */
+@Composable
+private fun ProofLabel(look: Look, narrow: Boolean, starred: Boolean, pull: MutableFloatState,
+                       star: () -> Unit) {
+    val ink = Color(0xFF202024)
+    val tint = Color(look.box)
+    val sheet = remember(tint) {
+        Brush.linearGradient(listOf(Color(0xFFFAF9F2), Color(0xFFF0EFE8), lerp(Color(0xFFEEEEE7), tint, .16f)))
+    }
+    val lift = remember { Animatable(0f) }
+    LaunchedEffect(look.id) {
+        lift.snapTo(1f)
+        lift.animateTo(0f, spring(.68f, 520f))
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = if (narrow) 6.dp else 12.dp)
+        .height(if (narrow) 68.dp else 78.dp).graphicsLayer {
+            cameraDistance = 12f
+            rotationY = 12f * pull.floatValue
+            translationX = 26.dp.toPx() * pull.floatValue
+            rotationX = -37f * lift.value
+            translationY = 9.dp.toPx() * lift.value
+        }.clip(CardShape).background(sheet).drawWithCache {
+            val cut = 4.dp.toPx()
+            val seam = size.width - 54.dp.toPx()
+            val dash = 5.dp.toPx()
+            onDrawBehind {
+                drawCircle(Color.Black, cut, Offset(seam, 0f))
+                drawCircle(Color.Black, cut, Offset(seam, size.height))
+                var y = dash * 1.6f
+                while (y < size.height - dash) {
+                    drawLine(ink.copy(.32f), Offset(seam, y), Offset(seam, y + dash * .47f), .8.dp.toPx())
+                    y += dash
+                }
+            }
+        }.padding(start = 10.dp, end = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (!narrow) {
+            FlowerPrint(tint, look.cat)
+            Spacer(Modifier.width(10.dp))
+        }
+        Column(Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(look.name, color = ink, style = if (narrow) Type.Stock.copy(fontSize = 22.sp, lineHeight = 25.sp) else Type.Stock,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(look.blurb, color = Color(0xFF4C4B4B), style = Type.Small.copy(lineHeight = 16.sp),
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        FavouriteKey(starred, "Remove star", "Star this look", ink, ink, star)
+    }
 }
-private fun DrawScope.lens(o: Offset, r: Float, rim: Color, mark: Color) {
-    drawCircle(Color.Black.copy(alpha = 0.32f), r * 1.07f, o + Offset(r * 0.05f, r * 0.09f)); disc(rim, o, r); disc(Color(0xFF1B1C1E), o, r * 0.90f)
-    for (i in 0 until 60) { val a = i * 0.10472f; val u = Offset(kotlin.math.cos(a), kotlin.math.sin(a)); drawLine(Color.White.copy(alpha = 0.13f), o + u * (r * 0.82f), o + u * (r * 0.89f), r * 0.022f) }
-    drawCircle(mark, r * 0.70f, o, style = Stroke(r * 0.035f)); drawCircle(Color(0xFF050506), r * 0.62f, o)
-    drawCircle(Brush.radialGradient(0f to Color(0xFF0A0812), 0.45f to Color(0xFF241A46), 0.75f to Color(0xFF1E4860), 1f to Color(0xFF07090C), center = o + Offset(r * 0.08f, r * 0.1f), radius = r * 0.56f), r * 0.55f, o)
-    drawCircle(Color.Black, r * 0.19f, o); drawOval(Brush.radialGradient(listOf(Color.White.copy(alpha = 0.75f), Color.Transparent), o - Offset(r * 0.22f, r * 0.26f), r * 0.24f), o - Offset(r * 0.46f, r * 0.46f), Size(r * 0.48f, r * 0.40f))
-    drawCircle(Color.White.copy(alpha = 0.35f), r * 0.045f, o + Offset(r * 0.24f, r * 0.27f))
+
+/** Dot screen printed in the colour of this stock. Each family has its own petal count and angle. */
+@Composable
+internal fun FlowerPrint(tint: Color, family: String, modifier: Modifier = Modifier.size(52.dp), steps: Int = 12) {
+    Spacer(modifier.drawWithCache {
+        val petals = 5 + family.hashCode().mod(5)
+        val phase = family.hashCode().mod(17) / 3f
+        val ink = if (tint.luminance() > .44f) lerp(tint, Panel.Black, .34f) else tint
+        val step = size.minDimension / (steps * 2 + 1)
+        val dots = buildList {
+            for (x in -steps..steps) for (y in -steps..steps) {
+                val distance = hypot(x.toFloat(), y.toFloat()) / steps
+                val angle = atan2(y.toFloat(), x.toFloat())
+                val rim = .74f + .24f * cos(petals * angle + phase + .8f * distance)
+                if (distance < rim) {
+                    val radius = if (distance < .19f) .32f else .49f * ((rim - distance) * 7f).coerceIn(.46f, 1f)
+                    add(Offset(x * step, y * step) to radius * step)
+                }
+            }
+        }
+        onDrawBehind {
+            for ((offset, radius) in dots) drawCircle(ink, radius, center + offset)
+        }
+    })
 }

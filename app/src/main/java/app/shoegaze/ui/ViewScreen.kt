@@ -22,6 +22,9 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -53,7 +56,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class ViewActions(val back: () -> Unit = {}, val seeing: (String) -> Unit = {}, val star: (String) -> Unit = {}, val share: (Shot) -> Unit = {}, val edit: (Shot) -> Unit = {}, val delete: (String) -> Unit = {}, val map: (Double, Double) -> Unit = { _, _ -> })
+class ViewActions(val back: () -> Unit = {}, val seeing: (String) -> Unit = {}, val star: (String) -> Unit = {}, val share: (Shot) -> Unit = {}, val edit: (Shot) -> Unit = {}, val delete: (String) -> Unit = {}, val map: (Double, Double) -> Unit = { _, _ -> }, val original: (Shot) -> Unit = {})
 
 /** One photo at a time, as large as it goes. Swipe for the next, pinch or double tap to look closer. */
 @Composable
@@ -68,7 +71,7 @@ fun ViewScreen(data: EngineData, shots: List<Shot>, start: String, busy: Set<Str
             if (p.film != null) FilmPage(p, here) { bars = !bars } else PhotoPage(p, here, { zoomed = it }) { bars = !bars }
         }
         AnimatedVisibility(bars, Modifier.align(Alignment.TopCenter), fadeIn(), fadeOut()) {
-            Row(Modifier.fillMaxWidth().background(Panel.Black.copy(alpha = 0.55f)).statusBarsPadding().height(56.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().background(Panel.Black.copy(alpha = 0.8f)).statusBarsPadding().height(56.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Key(Glyphs.Back, "Back to your photos", a.back)
                 Column(Modifier.weight(1f).padding(start = 4.dp)) {
                     Text(if (s.film != null) "Video" else data.lookOf(s.recipe).name, style = Type.Strong, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -78,7 +81,7 @@ fun ViewScreen(data: EngineData, shots: List<Shot>, start: String, busy: Set<Str
             }
         }
         AnimatedVisibility(bars, Modifier.align(Alignment.BottomCenter), fadeIn(), fadeOut()) {
-            Row(Modifier.fillMaxWidth().background(Panel.Black.copy(alpha = 0.55f)).navigationBarsPadding().height(68.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().background(Panel.Black.copy(alpha = 0.8f)).navigationBarsPadding().height(80.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
                 Under(Glyphs.Share, "Share") { a.share(s) }; if (s.film == null) Under(Glyphs.Edit, "Edit") { a.edit(s) }; Under(Glyphs.Info, "Details") { facts = true }; Under(Glyphs.Bin, "Delete") { asking = true }
             }
         }
@@ -89,7 +92,9 @@ fun ViewScreen(data: EngineData, shots: List<Shot>, start: String, busy: Set<Str
 
 @Composable
 private fun Under(icon: ImageVector, label: String, onClick: () -> Unit) { val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-    Column(Modifier.width(76.dp).fillMaxHeight().gives(source).clickable(source, null, role = Role.Button, onClick = onClick), Arrangement.Center, Alignment.CenterHorizontally) { Icon(icon, null); Text(label, Modifier.padding(top = 3.dp), style = Type.Small) } }
+    Column(Modifier.width(76.dp).fillMaxHeight().gives(source).clickable(source, null, role = Role.Button, onClick = onClick), Arrangement.Center, Alignment.CenterHorizontally) { val ink = when (icon) { Glyphs.Edit -> LocalAccent.current.colour; Glyphs.Bin -> Panel.Red; else -> toolInk(icon) }
+        Icon(icon, null, tint = ink)
+        Text(label, Modifier.padding(top = 5.dp), style = Type.Label, color = ink) } }
 
 @Composable
 private fun PhotoPage(s: Shot, here: Boolean, onZoomed: (Boolean) -> Unit, onTap: () -> Unit) {
@@ -155,19 +160,74 @@ private fun FilmPage(s: Shot, here: Boolean, onTap: () -> Unit) {
 fun FactsCard(data: EngineData, s: Shot, a: ViewActions, known: Facts? = null, onClose: () -> Unit) {
     val ctx = LocalContext.current; val f by produceState(known, s.id) { if (value == null) value = withContext(Dispatchers.IO) { runCatching { Facts.of(ctx, s) }.getOrDefault(Facts()) } }
     Dialog(onClose) {
-        Column(Modifier.widthIn(max = 400.dp).fillMaxWidth().clip(CardShape).background(Color(0xFF101112)).border(1.dp, Panel.Line, CardShape)) {
-            Row(Modifier.padding(start = 20.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) { Text(DateUtils.formatDateTime(ctx, s.takenAt, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_SHOW_YEAR), style = Type.Title.copy(fontSize = Type.Body.fontSize * 1.2f), modifier = Modifier.semantics { heading() }); Text(DateUtils.formatDateTime(ctx, s.takenAt, DateUtils.FORMAT_SHOW_TIME), color = Panel.Dim, style = Type.Small) }
+        Column(Modifier.widthIn(max = 420.dp).fillMaxWidth().clip(CardShape).background(Panel.Raise)
+            .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
+            val i = f ?: Facts()
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (s.film == null) data.lookOf(s.recipe).name else "Video", style = Type.Title,
+                        modifier = Modifier.semantics { heading() }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(DateUtils.formatDateTime(ctx, s.takenAt, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_SHOW_TIME),
+                        color = Panel.Dim, style = Type.Small)
+                }
                 Key(Glyphs.Close, "Close", onClose)
             }
-            val i = f ?: Facts()
-            Row(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), Arrangement.spacedBy(6.dp)) { for (t in i.tags) Text(t, Modifier.clip(PrintShape).background(Panel.Lift).padding(horizontal = 8.dp, vertical = 4.dp), style = Type.Label) }
-            if (i.readings.isNotEmpty()) Row(Modifier.fillMaxWidth().ruled()) { for ((l, v) in i.readings) Column(Modifier.weight(1f).padding(start = 20.dp, top = 12.dp, bottom = 12.dp)) { Text(l, color = Panel.Dim, style = Type.Label, maxLines = 1); Text(v, style = Type.Reading, maxLines = 1) } }
-            @Composable fun row(icon: ImageVector, top: String, note: String?, go: (() -> Unit)? = null) = Row(Modifier.fillMaxWidth().then(if (go != null) Modifier.clickable(role = Role.Button, onClick = go) else Modifier).ruled(top = false).heightIn(min = 60.dp).padding(horizontal = 20.dp, vertical = 10.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
-                Icon(icon, null, tint = Panel.Dim); Column(Modifier.weight(1f)) { Text(top); if (note != null) Text(note, color = Panel.Dim, style = Type.Small) } }
-            if (s.film == null) { val l = data.lookOf(s.recipe); row(Glyphs.Looks, l.name, l.blurb) }
-            if (i.device != null) row(Glyphs.Camera, i.device, null)
-            if (i.lens != null) row(Glyphs.Lens, i.lens, null)
+            FlowRow(Modifier.padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                for ((index, tag) in i.tags.withIndex()) {
+                    val tone = toolInk(when (index) {
+                        0 -> Glyphs.Sensor
+                        1 -> Glyphs.Iris
+                        2 -> Glyphs.Level
+                        else -> Glyphs.Picture
+                    })
+                    Text(tag, Modifier.clip(PrintShape).background(tone.copy(.14f)).padding(horizontal = 8.dp, vertical = 5.dp),
+                        color = tone, style = Type.Label)
+                }
+            }
+            if (i.readings.isNotEmpty()) Row(Modifier.fillMaxWidth().ruled().padding(vertical = 16.dp)) {
+                for ((label, value) in i.readings) Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val icon = when (label) {
+                            "Aperture" -> Glyphs.Iris
+                            "ISO", "Size" -> Glyphs.Sensor
+                            else -> Glyphs.Timer
+                        }
+                        Icon(icon, null, Modifier.size(19.dp), tint = toolInk(icon))
+                        Text(value, Modifier.padding(start = 4.dp), style = Type.Title.copy(fontSize = if (value.length > 5) 15.sp else 18.sp),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text(label.uppercase(), color = Panel.Dim, style = Type.Meter)
+                }
+            }
+            if (i.device != null || i.lens != null) Row(Modifier.fillMaxWidth().ruled(top = false).padding(vertical = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                @Composable fun device(title: String, value: String, icon: ImageVector, modifier: Modifier) {
+                    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+                        ToolBadge(icon)
+                        Column(Modifier.padding(start = 6.dp)) {
+                            Text(value, style = Type.Small)
+                            Text(title, style = Type.Meter, color = Panel.Dim)
+                        }
+                    }
+                }
+                i.device?.let { device("DEVICE", it, Glyphs.Phone, Modifier.weight(1.15f)) }
+                i.lens?.let { device("LENS", it, Glyphs.Lens, Modifier.weight(1f)) }
+            }
+            @Composable fun row(icon: ImageVector, top: String, note: String?, go: (() -> Unit)? = null) = Row(Modifier.fillMaxWidth().then(if (go != null) Modifier.clickable(role = Role.Button, onClick = go) else Modifier).ruled(top = false).heightIn(min = 60.dp).padding(vertical = 10.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+                ToolBadge(icon); Column(Modifier.weight(1f)) { Text(top); if (note != null) Text(note, color = Panel.Dim, style = Type.Small) } }
+            if (i.extra.isNotEmpty()) Column(Modifier.fillMaxWidth().ruled(top = false).padding(vertical = 10.dp)) {
+                for ((label, value) in i.extra) Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    Text(label, Modifier.weight(1f), color = Panel.Dim, style = Type.Small)
+                    Text(value, Modifier.weight(1f), style = Type.Small, textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                }
+            }
+            i.gallerySize?.let { row(Glyphs.Picture, "Gallery copy", it) }
+            i.originalSize?.let { size ->
+                val note = if (i.place == null) "Unedited, with metadata" else "Unedited, includes location"
+                row(Glyphs.Sensor, "Save original", "$size · $note") { onClose(); a.original(s) }
+            }
+            if (s.film == null) Text(data.lookOf(s.recipe).blurb, Modifier.padding(vertical = 12.dp), style = Type.Small, color = Panel.Dim)
             i.place?.let { (x, y) -> row(Glyphs.Pin, "%.4f, %.4f".format(java.util.Locale.ROOT, x, y), "Open in maps") { a.map(x, y) } }
             Gap(10.dp)
         }

@@ -8,7 +8,7 @@ enum class Mode(val label: String) {
 
 /** Width over height, held upright. */
 enum class Shape(val label: String, val name_: String, private val fixed: Float?) {
-    Classic("3:4", "Standard", 3f / 4), Feed("4:5", "Feed", 4f / 5), Square("1:1", "Square", 1f), Film("2:3", "35mm film", 2f / 3), Tall("9:16", "Story", 9f / 16), Full("Full", "Whole screen", null), Wide("24:65", "Panoramic film", 24f / 65);
+    Classic("3:4", "Standard", 3f / 4), Feed("4:5", "Feed", 4f / 5), Square("1:1", "Square", 1f), Film("2:3", "35mm film", 2f / 3), Tall("9:16", "Story", 9f / 16), Half("1:2", "Half width", 0.5f), Full("Full", "Whole screen", null), Wide("24:65", "Panoramic film", 24f / 65);
     val aspect get() = fixed ?: screen
     companion object { /** This phone's own screen. */ var screen = 9f / 20 }
 }
