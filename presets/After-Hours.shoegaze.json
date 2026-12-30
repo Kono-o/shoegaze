@@ -1,0 +1,389 @@
+{
+  "v": 1,
+  "kind": "shoegaze.looks",
+  "looks": [
+    {
+      "v": 1,
+      "id": "shared",
+      "cat": "mine",
+      "name": "Last Metro",
+      "box": [
+        "#284C68",
+        "#FFFFFF"
+      ],
+      "era": "1980s",
+      "blurb": "Cool shadows, red lamp halos and deep blacks for a wet street after midnight.",
+      "mix": 1,
+      "params": {
+        "exposure": 0.15,
+        "shadows": -0.09,
+        "temp": -0.18,
+        "grain": 0.36,
+        "grain_size": 1.6,
+        "bleach": 0.18,
+        "f_contrast": 1.05,
+        "f_coupler": 0.22,
+        "f_dye": 0.5,
+        "f_pmax": 2.05,
+        "h_amount": 0.62,
+        "h_radius": 0.011,
+        "h_threshold": 0.85,
+        "bloom": 0.18,
+        "streak": 0.26,
+        "vignette": 0.16,
+        "f_mode": 1,
+        "f_gamma": [
+          0.98,
+          1,
+          1.02
+        ],
+        "f_shift": [
+          -0.04,
+          0,
+          0.05
+        ],
+        "f_cast": [
+          -0.14,
+          0.04,
+          0.15
+        ],
+        "h_color": [
+          1,
+          0.2,
+          0.05
+        ]
+      }
+    },
+    {
+      "v": 1,
+      "id": "shared",
+      "cat": "mine",
+      "name": "Peach Veil",
+      "box": [
+        "#A84840",
+        "#FFFFFF"
+      ],
+      "era": "1970s",
+      "blurb": "Peach highlights with gauzy diffusion for backlit portraits.",
+      "mix": 1,
+      "params": {
+        "exposure": 0.24,
+        "highlights": -0.22,
+        "temp": 0.16,
+        "tint": 0.1,
+        "skin_soft": 0.16,
+        "grain": 0.16,
+        "grain_size": 1.5,
+        "grain_type": 1,
+        "f_contrast": 0.9,
+        "f_coupler": 0.16,
+        "f_dye": 0.6,
+        "f_pmax": 1.7,
+        "h_amount": 0.25,
+        "h_threshold": 0.7,
+        "bloom": 0.25,
+        "b_radius": 0.08,
+        "mist": 0.21,
+        "leak": 0.18,
+        "leak_hue": 0.08,
+        "f_mode": 1,
+        "f_gamma": [
+          0.94,
+          1,
+          0.96
+        ],
+        "f_cast": [
+          0.12,
+          0,
+          -0.08
+        ],
+        "f_paper": [
+          1,
+          0.945,
+          0.9
+        ]
+      }
+    },
+    {
+      "v": 1,
+      "id": "shared",
+      "cat": "mine",
+      "name": "Pool Flash",
+      "box": [
+        "#116076",
+        "#FFFFFF"
+      ],
+      "era": "2000s",
+      "blurb": "A cool compact flash with crisp edges for water, chrome and bright summer clothes.",
+      "mix": 1,
+      "params": {
+        "saturation": 0.08,
+        "star": 0.17,
+        "s_on": 1,
+        "s_mp": 3.2,
+        "s_gain": 0.12,
+        "s_clip": 1.08,
+        "s_noise": 0.34,
+        "s_chroma": 0.22,
+        "s_contrast": 0.42,
+        "s_sat": 1.32,
+        "s_sharp": 0.63,
+        "s_nr": 0.35,
+        "s_fringe": 0.22,
+        "s_jpeg": 0.34,
+        "flash": 0.32,
+        "date_on": 0,
+        "f_expand": 4,
+        "s_tint": [
+          0.89,
+          1.04,
+          1.12
+        ],
+        "s_shadow": [
+          0.012,
+          0,
+          0.02
+        ]
+      }
+    },
+    {
+      "v": 1,
+      "id": "shared",
+      "cat": "mine",
+      "name": "Contact 32",
+      "box": [
+        "#3C3935",
+        "#FFFFFF"
+      ],
+      "era": "1950s",
+      "blurb": "Fine silver tones and a gentle toe for architecture and hard light.",
+      "mix": 1,
+      "params": {
+        "exposure": 0.2,
+        "contrast": 0.12,
+        "shadows": 0.1,
+        "texture": 0.25,
+        "grain": 0.18,
+        "grain_size": 0.75,
+        "grain_color": 0,
+        "grain_type": 1,
+        "f_contrast": 1.32,
+        "f_push": -0.3,
+        "f_pmax": 2.2,
+        "h_amount": 0.07,
+        "bloom": 0,
+        "vignette": 0.18,
+        "edges": 0.17,
+        "f_mode": 3,
+        "f_mix": [
+          0.28,
+          0.58,
+          0.14
+        ],
+        "tint_dark": [
+          0,
+          0,
+          0.01
+        ],
+        "tint_light": [
+          0.01,
+          0.01,
+          0
+        ]
+      }
+    },
+    {
+      "v": 1,
+      "id": "shared",
+      "cat": "mine",
+      "name": "Orchid E6",
+      "box": [
+        "#714370",
+        "#FFFFFF"
+      ],
+      "era": "1990s",
+      "blurb": "Dense violet slide shadows and saturated reds for editorial colour.",
+      "mix": 1,
+      "params": {
+        "exposure": 0.2,
+        "contrast": 0.08,
+        "highlights": -0.08,
+        "vibrance": 0.14,
+        "grain": 0.16,
+        "grain_size": 1.15,
+        "grain_type": 1,
+        "rich": 0.23,
+        "f_contrast": 1.5,
+        "f_coupler": 0.34,
+        "f_cross": 0.17,
+        "f_dye": 0.4,
+        "f_pmax": 2.6,
+        "f_mode": 2,
+        "f_gamma": [
+          1.03,
+          1,
+          1.04
+        ],
+        "f_shift": [
+          0.04,
+          -0.025,
+          0.08
+        ],
+        "f_cast": [
+          0.08,
+          -0.05,
+          0.13
+        ]
+      }
+    },
+    {
+      "v": 1,
+      "id": "shared",
+      "cat": "mine",
+      "name": "North Window",
+      "box": [
+        "#355544",
+        "#FFFFFF"
+      ],
+      "era": "Today",
+      "blurb": "Cool daylight, soft whites and restrained texture for a quiet portrait.",
+      "mix": 1,
+      "params": {
+        "exposure": 0.3,
+        "contrast": -0.09,
+        "highlights": -0.16,
+        "shadows": 0.19,
+        "vibrance": -0.12,
+        "texture": -0.08,
+        "grain": 0.12,
+        "grain_size": 0.8,
+        "grain_type": 1,
+        "f_contrast": 1.02,
+        "f_coupler": 0.22,
+        "f_dye": 0.45,
+        "f_pmax": 2.15,
+        "mist": 0.08,
+        "blur": 0,
+        "blur_zone": 0.42,
+        "f_mode": 1,
+        "f_gamma": [
+          0.99,
+          1,
+          0.98
+        ],
+        "f_cast": [
+          -0.04,
+          0.02,
+          0.04
+        ],
+        "f_paper": [
+          0.96,
+          0.99,
+          1
+        ]
+      }
+    },
+    {
+      "v": 1,
+      "id": "shared",
+      "cat": "mine",
+      "name": "Bonfire 64",
+      "box": [
+        "#994B18",
+        "#FFFFFF"
+      ],
+      "era": "1960s",
+      "blurb": "Honey paper and warm halation around highlights, with a trace of dust.",
+      "mix": 1,
+      "params": {
+        "exposure": 0.24,
+        "temp": 0.18,
+        "grain": 0.34,
+        "grain_size": 2,
+        "squash": 0.35,
+        "squash_colour": 0.6,
+        "density": 0.12,
+        "f_contrast": 1.06,
+        "f_coupler": 0.1,
+        "f_cross": 0.12,
+        "f_dye": 0.85,
+        "f_pmax": 1.62,
+        "h_amount": 0.52,
+        "bloom": 0.19,
+        "mist": 0.14,
+        "vignette": 0.25,
+        "l_soft": 0.09,
+        "fade": 0.22,
+        "leak": 0.08,
+        "leak_hue": 0.04,
+        "dust": 0.11,
+        "chem": 0.12,
+        "frame": 2,
+        "f_mode": 2,
+        "f_gamma": [
+          0.97,
+          1,
+          0.88
+        ],
+        "f_cast": [
+          0.18,
+          0.025,
+          -0.14
+        ],
+        "f_paper": [
+          1,
+          0.93,
+          0.78
+        ],
+        "tint_dark": [
+          0.02,
+          0.005,
+          0.02
+        ]
+      }
+    },
+    {
+      "v": 1,
+      "id": "shared",
+      "cat": "mine",
+      "name": "Trackside",
+      "box": [
+        "#923043",
+        "#FFFFFF"
+      ],
+      "era": "2000s",
+      "blurb": "Punchy daylight CCD colour with a short directional streak for action shots.",
+      "mix": 1,
+      "params": {
+        "contrast": 0.12,
+        "s_on": 1,
+        "s_mp": 4.1,
+        "s_gain": 0.12,
+        "s_clip": 1.45,
+        "s_noise": 0.16,
+        "s_chroma": 0.22,
+        "s_contrast": 0.42,
+        "s_sat": 1.19,
+        "s_sharp": 0.56,
+        "s_nr": 0.35,
+        "s_fringe": 0.35,
+        "s_smear": 0.2,
+        "s_jpeg": 0.28,
+        "l_shake": 0.13,
+        "l_angle": 0.06,
+        "date_on": 0,
+        "f_expand": 4,
+        "s_tint": [
+          1.08,
+          1,
+          0.95
+        ],
+        "s_shadow": [
+          0.012,
+          0,
+          0.02
+        ]
+      }
+    }
+  ]
+}

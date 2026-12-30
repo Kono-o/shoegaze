@@ -58,22 +58,24 @@ fun Press(label: String, icon: ImageVector? = null, enabled: Boolean = true, on:
 // ---- Looks
 
 @Composable
-fun LookHead(edit: Edit, looks: List<Look>, a: EditActions, stars: Set<String>, onAll: () -> Unit) {
+fun LookHead(edit: Edit, looks: List<Look>, a: EditActions, stars: Set<String>, mix: () -> Unit, onAll: () -> Unit) {
     val look = edit.data.lookOf(edit.recipe); var more by remember { mutableStateOf(false) }; var naming by remember { mutableStateOf(false) }; var dropping by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxSize().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).fillMaxHeight().clip(PrintShape).clickable(role = Role.Button, onClickLabel = "See all looks", onClick = onAll), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
             Box(Modifier.size(width = 3.dp, height = 18.dp).clip(PillShape).background(Tab.of(look.cat)))
             Text(look.name, Modifier.weight(1f, false), style = Type.Title.copy(fontSize = 19.sp), maxLines = 1, overflow = TextOverflow.Ellipsis); Icon(Glyphs.Up, null, Modifier.size(16.dp), tint = Panel.Dim)
         }
+        Key(Glyphs.Shuffle, "Mix looks", mix, tint = toolInk(Glyphs.Looks))
         Key(if (look.id in stars) Glyphs.StarOn else Glyphs.Star, if (look.id in stars) "Remove star" else "Star this look", { a.star(look) }, tint = if (look.id in stars) LocalAccent.current.colour else Panel.Ink)
         Key(Glyphs.More, "More for this look", { more = true })
     }
     if (more) Card(look.name, { more = false }, { CardKey("Close") { more = false } }) {
         @Composable fun line(icon: ImageVector, label: String, note: String, danger: Boolean = false, go: () -> Unit) = Row(Modifier.fillMaxWidth().clip(PrintShape).clickable(role = Role.Button) { more = false; go() }.heightIn(min = 58.dp).padding(vertical = 8.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-            Icon(icon, null, tint = if (danger) Panel.Red else Panel.Ink); Column { Text(label, color = if (danger) Panel.Red else Panel.Ink); Text(note, color = Panel.Dim, style = Type.Small) }
+            Icon(icon, null, tint = if (danger) Panel.Red else toolInk(icon)); Column { Text(label, color = if (danger) Panel.Red else Panel.Ink); Text(note, color = Panel.Dim, style = Type.Small) }
         }
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
         if (look.mine && looks.any { it.id == look.id }) line(Glyphs.Check, "Update my look", "Keep these edits for future photos.", go = a.updateLook)
+        line(Glyphs.Shuffle, "Mix looks", "Borrow grain, colour or other settings from a second look.", go = mix)
         line(Glyphs.Add, "Remix & save", "Save a separate copy with your adjustments.") { naming = true }
         line(Glyphs.Whole, "Start from scratch", "Clear the look and colour edits. Keep crop and masks.") {
             edit.step(app.shoegaze.engine.Recipe(photo = edit.recipe.photo, strokes = edit.recipe.strokes))
@@ -102,7 +104,7 @@ fun LooksPanel(edit: Edit, looks: List<Look>, a: EditActions, stars: Set<String>
     val all = listOf(Gauge("strength", "Strength", r.strength, 0f, 1f, 1f) { edit.set(edit.recipe.copy(strength = it)) }) +
         data.vibes.map { v -> Gauge(v.id, v.label, r.vibes[v.id] ?: 0f) { edit.set(edit.recipe.copy(vibes = edit.recipe.vibes + (v.id to it))) } }
     Column {
-        LazyRow(Modifier.fillMaxWidth().ruled()) { itemsIndexed(all, key = { _, g -> g.id }) { _, g -> Cell(g.label, g.show(g.value), g.id == open, g.changed, { open = if (open == g.id) null else g.id }, Modifier.widthIn(min = 76.dp)) } }
+        LazyRow(Modifier.fillMaxWidth().ruled()) { itemsIndexed(all, key = { _, g -> g.id }) { _, g -> Cell(g.label, g.show(g.value), g.id == open, g.changed, { open = if (open == g.id) null else g.id }, Modifier.widthIn(min = 76.dp).quickAdjust(g, { open = g.id }, edit::keep), symbol = gaugeSymbol(g.id)) } }
         val g = all.firstOrNull { it.id == open }
         if (g != null) key(g.id) { Ruler(g.label, g.value, g.min, g.max, g.rest, g.set, onDone = edit::keep) }
         else { Gap(8.dp); LookStrip(shelf, r.look, stars, { edit.step(edit.recipe.load(it)) }, a.star) }
@@ -125,7 +127,7 @@ fun SliderPanel(edit: Edit, group: String) {
         val mine = data.params.filter { it.group == group && it.id in edit.recipe.params }
         Presses {
             if (group == "light") Press("Auto", Glyphs.Effects) { edit.autoCorrect() }
-            if (group == "film" && mode > 0.5f) for (g in data.gauges) Press(g.label, on = g.set.all { (id, x) -> abs(edit.list(id)[0] - x) < 1e-3f }) { edit.step(g.set.entries.fold(edit.recipe) { r, (id, x) -> r.with(data.byId.getValue(id), listOf(x)) }) }
+            if (group == "film" && mode > 0.5f) for (g in data.gauges) Press(g.label, Glyphs.Reel, on = g.set.all { (id, x) -> abs(edit.list(id)[0] - x) < 1e-3f }) { edit.step(g.set.entries.fold(edit.recipe) { r, (id, x) -> r.with(data.byId.getValue(id), listOf(x)) }) }
             if (group == "film" && mode < 0.5f) Text("Load a film look for the rest of the film controls.", color = Panel.Dim, style = Type.Small)
             if (group == "focus" && edit.list("blur")[0] > 0.02f && edit.list("blur_shape")[0] < 1.5f) Text("Drag the photo to move the sharp part.", color = Panel.Dim, style = Type.Small)
             if (group == "filters" && edit.list("duotone")[0] > 0.01f) Duos(edit)
@@ -176,7 +178,7 @@ fun LutPanel(edit: Edit, luts: List<LutInfo>, a: EditActions) {
         Presses {
             Press("Add LUT", Glyphs.Add, onClick = a.addLut)
             if (luts.isNotEmpty()) Press("None", on = r.lut == null) { edit.step(edit.recipe.copy(lut = null)) }
-            luts.forEach { l -> Press(l.name, on = r.lut == l.id) { edit.step(edit.recipe.copy(lut = l.id)) } }
+            luts.forEach { l -> Press(l.name, Glyphs.Cube, on = r.lut == l.id) { edit.step(edit.recipe.copy(lut = l.id)) } }
             if (on != null) Press("Delete LUT", Glyphs.Bin) { dropping = on }
         }
     }
@@ -283,7 +285,7 @@ fun GradePanel(edit: Edit) {
             }
             key(i) { Gauges(listOf(Gauge("light", "Brightness", g[i * 3 + 2]) { put(i * 3 + 2, it) }, Gauge("much", "Colour", g[i * 3 + 1], 0f, 1f) { put(i * 3 + 1, it) }, Gauge("hue", "Hue", g[i * 3] * 360, 0f, 360f, show = { "${it.roundToInt()}°" }, changed = g[i * 3 + 1] > 0f) { put(i * 3, it / 360) }), open, { open = it }, edit::keep, Modifier.weight(1f).padding(start = 10.dp)) }
         }
-        Presses { names.forEachIndexed { k, n -> Press(n, on = k == i) { i = k } }; if (g.any { it != 0f }) Press("Reset", Glyphs.Undo) { edit.put("grade", List(9) { 0f }); edit.keep() } }
+        Presses { names.forEachIndexed { k, n -> Press(n, listOf(Glyphs.Moon, Glyphs.Contrast, Glyphs.Sun)[k], on = k == i) { i = k } }; if (g.any { it != 0f }) Press("Reset", Glyphs.Undo) { edit.put("grade", List(9) { 0f }); edit.keep() } }
     }
 }
 

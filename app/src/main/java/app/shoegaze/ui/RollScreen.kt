@@ -1,6 +1,7 @@
 package app.shoegaze.ui
 
 import android.graphics.BitmapFactory
+import app.shoegaze.engine.GradePart
 import android.text.format.DateUtils
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -41,7 +42,7 @@ import java.util.Calendar
 
 class RollActions(
     val back: () -> Unit = {}, val open: (Shot) -> Unit = {}, val import: () -> Unit = {}, val delete: (Set<String>) -> Unit = {},
-    val copyEdits: (String) -> Unit = {}, val pasteEdits: (Set<String>) -> Unit = {}, val save: (Set<String>) -> Unit = {}, val share: (Set<String>) -> Unit = {},
+    val copyEdits: (String) -> Unit = {}, val pasteEdits: (Set<String>, Set<GradePart>) -> Unit = { _, _ -> }, val save: (Set<String>) -> Unit = {}, val share: (Set<String>) -> Unit = {},
 )
 
 enum class Pile(val label: String, val none: String) {
@@ -53,6 +54,7 @@ enum class Pile(val label: String, val none: String) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun RollScreen(data: EngineData, shots: List<Shot>, busy: Set<String>, canPaste: Boolean, a: RollActions, pile: Pile = Pile.All, onPile: (Pile) -> Unit = {}) {
+    var pasting by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf(emptySet<String>()) }; var asking by remember { mutableStateOf(false) }; val view = LocalView.current; val accent = LocalAccent.current
     val seen = remember(shots, pile) { shots.filter(pile::has) }; val days = remember(seen) { seen.groupBy { dayOf(it.takenAt) }.toList() }; val photosOnly = seen.filter { it.id in picked }.all { it.film == null }
     LaunchedEffect(seen) { picked = picked.filter { id -> seen.any { it.id == id } }.toSet() }
@@ -67,7 +69,14 @@ fun RollScreen(data: EngineData, shots: List<Shot>, busy: Set<String>, canPaste:
             Text("Take a photo, or add some you already have. You can change the look on any of them later.", color = Panel.Dim); Gap(20.dp)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { Pill("Open camera", a.back, strong = true); Pill("Add photos", a.import) }
         } else {
-            Picks(Pile.entries.map { it to it.label }, pile, { view.tick(); onPile(it) }, Modifier.padding(top = 6.dp), pad = EDGE)
+            Picks(Pile.entries.map { it to it.label }, pile, { view.tick(); onPile(it) }, Modifier.padding(top = 6.dp), pad = EDGE, symbol = {
+                when (it) {
+                    Pile.All -> Glyphs.Layers
+                    Pile.Photos -> Glyphs.Picture
+                    Pile.Videos -> Glyphs.Film
+                    Pile.Starred -> Glyphs.StarOn
+                }
+            })
             if (seen.isEmpty()) Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) { Text(pile.none, color = Panel.Dim) }
             else BoxWithConstraints(Modifier.weight(1f)) {
                 val across = maxWidth - EDGE * 2; val shapes by produceState(emptyMap<String, Float>(), shots) { value = withContext(Dispatchers.IO) { shots.associate { it.id to shapeOf(it) } } }
@@ -93,10 +102,15 @@ fun RollScreen(data: EngineData, shots: List<Shot>, busy: Set<String>, canPaste:
         AnimatedVisibility(picked.isNotEmpty(), enter = expandVertically(spring(0.9f, 500f)), exit = shrinkVertically()) {
             Row(Modifier.fillMaxWidth().ruled(bottom = false).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Pill("Copy edits", { a.copyEdits(picked.first()); picked = emptySet() }, Modifier.weight(1f), enabled = picked.size == 1 && photosOnly)
-                Pill("Paste", { a.pasteEdits(picked); picked = emptySet() }, Modifier.weight(0.8f), enabled = canPaste && photosOnly)
+                Pill("Paste", { pasting = true }, Modifier.weight(0.8f), enabled = canPaste && photosOnly)
                 Pill("Save", { a.save(picked); picked = emptySet() }, Modifier.weight(0.8f), strong = true, enabled = photosOnly)
             }
         }
+    }
+    if (pasting && picked.isNotEmpty()) PastePanel(picked.size, { pasting = false }) {
+        a.pasteEdits(picked, it)
+        picked = emptySet()
+        pasting = false
     }
     if (asking) AskDelete(picked.size, picked.size == 1 && !photosOnly, { a.delete(picked); picked = emptySet(); asking = false }) { asking = false }
 }

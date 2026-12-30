@@ -12,6 +12,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -57,7 +58,7 @@ internal fun CameraCharm(modifier: Modifier = Modifier, description: String? = n
 }
 
 @Composable
-internal fun ToolsKey(open: Boolean, toggle: () -> Unit) {
+internal fun ToolsKey(open: Boolean, design: () -> Unit, toggle: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val swing = remember { Animatable(0f) }
     val view = LocalView.current
@@ -66,7 +67,8 @@ internal fun ToolsKey(open: Boolean, toggle: () -> Unit) {
         swing.animateTo(0f, spring(.34f, 280f))
     }
     val turn = LocalTurn.current
-    Box(Modifier.size(48.dp).gives(interaction).clickable(interaction, null, role = Role.Button) {
+    Box(Modifier.size(48.dp).gives(interaction).combinedClickable(interaction, null, role = Role.Button,
+        onLongClickLabel = "Customize camera charm", onLongClick = { view.land(); design() }) {
         view.tick()
         toggle()
     }.semantics { contentDescription = if (open) "Close camera tools" else "Camera tools" },

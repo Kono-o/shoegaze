@@ -19,6 +19,55 @@ val testData by lazy { EngineData.load { File(engineDir, it).readText() } }
 class EngineLogicTest {
     private val data = testData
 
+    @Test fun portablePacks() {
+        val input = data.looks.map { it.copy(lut = "local-only") }
+        val text = LookPack.encode(input)
+        assertFalse(text.contains("local-only"))
+        val decoded = LookPack.decode(text, data)!!
+        assertEquals(input.map { it.name }, decoded.map { it.name })
+        assertEquals(input.map { it.params }, decoded.map { it.params })
+        assertEquals(input.size, decoded.map { it.id }.distinct().size)
+        assertTrue(decoded.all { it.mine && it.lut == null })
+        assertNull(LookPack.decode(text.replaceFirst("shoegaze.looks", "other"), data))
+        assertNull(LookPack.decode(text.replaceFirst("[", "[{},"), data))
+    }
+
+    @Test fun selectiveGradeTransfer() {
+        val first = Recipe("shoegaze", strength = .65f, vibes = mapOf(data.vibes.first().id to .4f),
+            photo = mapOf("rot90" to listOf(1f)), lut = "private")
+        val second = Recipe("party-2003", params = mapOf("grain" to listOf(.95f), "exposure" to listOf(.4f)))
+        val mix = GradeMix(data, first, second)
+        assertEquals(first, mix.preview(GradePart.all, 0f))
+        assertEquals(second.copy(photo = first.photo), mix.preview(GradePart.all))
+        val a = data.resolve(first)
+        val b = data.resolve(second)
+        for (part in GradePart.entries) {
+            val result = mix.preview(setOf(part))
+            val values = data.resolve(result)
+            for (p in data.params) {
+                if (!p.photo) assertNotNull(p.id, p.gradePart())
+                val expected = if (p.gradePart() == part) b else a
+                assertArrayEquals("$part / ${p.id}", expected[p.id]!!, values[p.id]!!, 1e-5f)
+            }
+            assertEquals(first.photo, result.photo)
+            assertEquals(if (part == GradePart.Lut) null else "private", result.lut)
+        }
+        val midpoint = data.resolve(mix.preview(setOf(GradePart.Grain), .5f))
+        assertEquals((a.f("grain") + b.f("grain")) / 2, midpoint.f("grain"), .0001f)
+    }
+
+    @Test fun mixedLookRoundTrip() {
+        val first = Recipe("shoegaze")
+        val second = Recipe("neon-800t", curves = List(4) { listOf(Pt(0f, .15f), Pt(.6f, .75f), Pt(1f, 1f)) })
+        val mixed = GradeMix(data, first, second).preview(GradePart.creative, .35f)
+        val file = LookCode.file(data.bake(mixed, "shared", "Blue hour"))
+        val imported = Recipe().load(LookCode.decode(file, data, "my-1")!!)
+        val a = data.resolve(mixed)
+        val b = data.resolve(imported)
+        assertEquals(a.curves, b.curves)
+        for (id in a.ids) assertArrayEquals(id, a[id]!!, b[id]!!, .0001f)
+    }
+
     @Test fun presetFileAndCodeMatch() {
         for (look in data.looks) {
             val mix = look.copy(mix = .63f)

@@ -201,6 +201,8 @@ private fun Root(m: AppModel, home: MainActivity) {
     val openLook = rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) {
         if (it != null) m.readLook(it)
     }
+    var charmShortcut by remember { mutableStateOf(false) }
+    var exportingPack by remember { mutableStateOf(false) }
     val savePreset = rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")) { m.writeLook(it) }
     val pickLut = rememberLauncherForActivityResult(OpenMultipleDocuments()) { if (it.isNotEmpty()) m.addLuts(it) }
     val luts by m.luts.all.collectAsStateWithLifecycle()
@@ -276,7 +278,8 @@ private fun Root(m: AppModel, home: MainActivity) {
                             if (asked && !home.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) ctx.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${ctx.packageName}".toUri()))
                             else { asked = true; askCamera.launch(Manifest.permission.CAMERA) }
                         },
-                        settings = { home.unlocked { m.place = Place.Settings } }, code = { f -> home.unlocked { m.useCode(f) } }, surprise = m::surprise,
+                        design = { home.unlocked { charmShortcut = true; m.place = Place.Settings } },
+                        settings = { home.unlocked { charmShortcut = false; m.place = Place.Settings } }, code = { f -> home.unlocked { m.useCode(f) } }, surprise = m::surprise,
                         star = { m.book.star(it.id) }, preview = m::preview, previewShape = m::previewShape, pause = m::pauseFilm, snap = { view.land(); m.snap() },
                     ), m.meters, stars, m.picking, { m.picking = it }) { StageView(m.stage, it, fill = true, clear = Color.Black) }
                     } }
@@ -288,7 +291,10 @@ private fun Root(m: AppModel, home: MainActivity) {
                         set = { s ->
                             if (s.place && !m.cam.settings.place && !m.allowed(Manifest.permission.ACCESS_COARSE_LOCATION)) askPlace.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
                             else m.setCamera(m.cam.copy(settings = s))
-                        }, check = { m.updater.check(asked = true, m::say) }, source = { m.view("https://github.com/Kono-o/shoegaze".toUri(), null) },
+                        }, closeCharm = if (charmShortcut) ({ charmShortcut = false; m.place = Place.Camera }) else null,
+                        lookCount = mine.size, exportLooks = { exportingPack = true },
+                        importLooks = { openLook.launch(arrayOf("application/json", "text/*", "application/octet-stream")) },
+                        check = { m.updater.check(asked = true, m::say) }, source = { m.view("https://github.com/Kono-o/shoegaze".toUri(), null) },
                         choose = { runCatching { ctx.startActivity(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)) }.onFailure { m.say("This phone doesn't let you choose a camera app") } }))
                 }
                 Place.Photos -> {
@@ -325,6 +331,11 @@ private fun Root(m: AppModel, home: MainActivity) {
                 }
             }
         }
+        if (exportingPack) PackPicker(mine, false, { exportingPack = false }) {
+            exportingPack = false
+            savePreset.launch(m.preparePack(it))
+        }
+        m.incoming?.let { PackPicker(it, true, { m.incoming = null }, m::importPack) }
         UpdatePrompt(update, UpdateActions(m.updater::install, m.updater::later, m.updater::skip, { allowInstall.launch(m.updater.permissionPage()) }))
         Notice(notice?.let { n -> n.copy(run = { n.run(); m.notice.value = null }) }, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = if (m.place == Place.Camera) 264.dp else if (m.place is Place.Viewing) 60.dp else 0.dp)) // clear of the controls
     }

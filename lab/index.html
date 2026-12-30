@@ -19,11 +19,11 @@ button:focus-visible,.row label:focus-within,summary:focus-visible{outline:3px s
 </style></head><body>
 <main><canvas id="view" aria-label="Rendered photo"></canvas></main><nav id="looks" aria-label="Looks"></nav>
 <aside><h1>Look lab</h1><p id="blurb"></p>
-<div class="row"><label>Open photo<input id="file" type="file" accept="image/*" hidden></label><label>Open LUT<input id="cube" type="file" accept=".cube" hidden></label><button id="import">Import preset</button><input hidden type="file" id="preset" accept=".json,application/json"><button id="export">Export preset</button><button id="copy">Copy look</button><button id="save">Save photo</button><button id="reset">Reset sliders</button></div>
+<div class="row"><label>Open photo<input id="file" type="file" accept="image/*" hidden></label><label>Open LUT<input id="cube" type="file" accept=".cube" hidden></label><button id="import">Import preset</button><input hidden type="file" id="preset" accept=".json,application/json"><button id="export">Export preset</button><button id="pack" disabled>Export imported looks</button><button id="copy">Copy look</button><button id="save">Save photo</button><button id="reset">Reset sliders</button></div>
 <div id="controls"></div></aside>
 <script type="module">
 import { loadEngineData, Engine } from './engine.js';
-import { preset, readPreset } from './presets.js';
+import { preset, readCollection, collection } from './presets.js';
 import { resolve, parseCube } from './resolve.js';
 const $ = id => document.getElementById(id);
 const data = await loadEngineData(), engine = new Engine($('view'), data);
@@ -68,20 +68,27 @@ $('preset').onchange = async e => {
   if (!file) return;
   e.target.value = '';
   try {
-    if (file.size > 131072) throw Error('Preset is too large.');
-    const l = readPreset(data, await file.text(), 'my-' + data.looks.looks.length);
-    data.looks.looks.push(l);
-    const b = addSwatch(l);
+    if (file.size > 4194304) throw Error('Limit packs to 4 MiB.');
+    const added = readCollection(data, await file.text());
+    data.looks.looks.push(...added);
+    const [b] = added.map(addSwatch);
+    $('pack').disabled = false;
     b.click();
     b.scrollIntoView({ block: 'nearest', inline: 'center' });
   } catch (error) { $('blurb').textContent = error.message; }
 };
-$('export').onclick = () => {
+function download(text, name) {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(preset(data, recipe))], { type: 'application/json' }));
-  a.download = recipe.look + '.shoegaze.json';
+  a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+$('export').onclick = () => download(JSON.stringify(preset(data, recipe)), recipe.look + '.shoegaze.json');
+$('pack').onclick = () => {
+  try {
+    download(collection(data.looks.looks.filter(l => l.id.startsWith('my-'))), 'My looks.shoegaze.json');
+  } catch (error) { $('blurb').textContent = error.message; }
 };
 $('copy').onclick = async () => {
   await navigator.clipboard.writeText(JSON.stringify(preset(data, recipe)));

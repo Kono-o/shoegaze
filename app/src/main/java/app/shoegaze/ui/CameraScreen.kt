@@ -140,7 +140,7 @@ class CameraActions(
     val set: (CameraState) -> Unit = {}, val shoot: () -> Unit = {}, val burst: (Boolean) -> Unit = {}, val roll: () -> Unit = {},
     val focus: (Float, Float, Boolean) -> Unit = { _, _, _ -> }, val zoom: (Float) -> Unit = {}, val allow: () -> Unit = {},
     val settings: () -> Unit = {}, val code: (Found) -> Unit = {}, val star: (Look) -> Unit = {}, val surprise: () -> Unit = {},
-    val pause: () -> Unit = {}, val snap: () -> Unit = {}, val preview: (Recipe?) -> Unit = {}, val previewShape: (Shape?) -> Unit = {},
+    val pause: () -> Unit = {}, val snap: () -> Unit = {}, val preview: (Recipe?) -> Unit = {}, val previewShape: (Shape?) -> Unit = {}, val design: () -> Unit = {},
 )
 
 private enum class Slot { Looks, Tune, Manual }
@@ -297,7 +297,7 @@ private fun TopKeys(s: CameraState, m: Meters, drop: Drop?, slot: Slot, drag: Qu
             }
             if (s.mode == Mode.Photo && s.twice == Twice.Off && !s.asked) s.settings.motion.let { on -> Key(Glyphs.Motion, if (on) "Motion photo on" else "Motion photo off", { a.set(s.copy(settings = s.settings.copy(motion = !on))) }, tint = if (on) accent.colour else toolInk(Glyphs.Motion)) }
             if (slot == Slot.Manual || s.can.iso != null || s.can.focus || s.can.whites.size > 1) Key(Glyphs.Dial, if (slot == Slot.Manual) "Close manual controls" else "Manual controls", onManual, on = slot == Slot.Manual, tint = if (s.pro.touched) accent.colour else Panel.Ice)
-            ToolsKey(drop == Drop.Tools) { onDrop(Drop.Tools) }
+            ToolsKey(drop == Drop.Tools, a.design) { onDrop(Drop.Tools) }
         }
     }
 }
@@ -739,7 +739,7 @@ private fun Manual(s: CameraState, a: CameraActions, m: Meters, first: String) {
             LazyRow(Modifier.fillMaxWidth().ruled(), state) {
                 itemsIndexed(cells) { _, (c, _) ->
                     Cell(c.label, if (c.options.isEmpty()) c.show(c.value) else c.options[c.value.roundToInt()],
-                        c.id == g.first.id, c.changed, { open = c.id }, Modifier.width(width), tight = true)
+                        c.id == g.first.id, c.changed, { open = c.id }, Modifier.width(width).quickAdjust(c, { open = c.id }, {}), tight = true, symbol = gaugeSymbol(c.id).takeIf { width >= 90.dp })
                 }
             }
         }

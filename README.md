@@ -18,7 +18,7 @@ Compare six looks across ten [surreal scenes](docs/SAMPLES.md), from a hammerhea
 
 ## The camera
 
-Tap the red **S Z** camera or swipe up on the mode strip to open the tools dial. Tapping the active mode also opens and closes it. Tap a tool, or glide around the dial to see what will change. Release on a tool to apply it. Slide back to the centre to cancel.
+Tap the **S Z** camera charm or swipe up on the mode strip to open the tools dial. Tapping the active mode also opens and closes it. Tap a tool, or glide around the dial to see what will change. Release on a tool to apply it. Slide back to the centre to cancel.
 
 For flash, timer and framing, tap the icon or pull down from it and slide to a choice. The viewfinder previews each crop as you drag. Lift your finger to set it.
 
@@ -63,7 +63,13 @@ Tap the format badge in the viewfinder to pick a camera. Auto lets Android switc
 
 Some manufacturers reserve cameras for their own apps. Pinning a physical lens disables RAW, vendor extensions and QR scanning. If the phone rejects a stream combination, Shoegaze returns to Auto.
 
-Open **Settings → Camera & signature** to mix four body colours, three materials and three angles. Tap the camera to shuffle. Android uses 36 bundled icons in the app drawer. On supported launchers, **Pin this design** makes a separate home screen shortcut with your initials. Run `python3 tools/charms.py` to regenerate the variants after editing the base vectors.
+Open **Settings → Camera & signature** to mix four body colours, three materials and three angles. Hold the charm on the viewfinder to jump straight there. Drag the camera left or right to tilt it, tap the body to cycle finishes, or slide across the paint and material samples to try them on. Tap the die to shuffle and the curved arrow to undo. Apply saves the new design.
+
+![Camera charm editor, capture controls and photo adjustments](docs/charm-studio.jpg)
+
+Drag a numeric adjustment up or down to change it directly. You can still tap the reading to use its ruler. Swipe across file format, resolution or quality to move the selector, then release to confirm.
+
+Android uses 36 bundled icons in the app drawer. On supported launchers, **Pin this design** makes a separate home screen shortcut with your initials. Run `python3 tools/charms.py` to regenerate the variants after editing the base vectors.
 
 The optional photo credit is stored locally. It appears beside the camera on new signed exports. Disable **Shoegaze watermark** in the signature panel to omit both. Haptics, interface sounds and shutter sounds have separate controls. Interface sounds start off. Originals, DNG files, videos and pictures returned directly to another camera client stay unmarked.
 
@@ -80,6 +86,19 @@ For the feed, colour film, cinema, classic cameras, digicams, terrible cameras, 
 - Film looks run a negative, dye couplers, a print, and grain that lives in the film's density. Bright lights bounce back through the film base and glow red.
 - Digicam looks run a small sensor: clipped highlights, noise, fringing, smear, over-sharpening, and real 8×8 JPEG blocks.
 - Lens looks bend, blur, swirl and flare the light before it reaches either.
+
+## Mix and reuse looks
+
+Preset packs require Shoegaze 0.0.2 or newer. The 0.0.1 release reads individual v1 presets.
+
+![Mixing two looks, pasting grain and glow, and choosing looks to import](docs/mix.jpg)
+
+- **Mix** — In the editor’s Looks panel, tap the crossed arrows. Pick a second look and drag the ruler. Try Grain on its own, or tap Customize for several adjustments. Compare shows your edits before the mix. Apply adds one undo step.
+- **Shoot with a remix** — Choose **Looks → ⋯ → Remix & save**, then tap **Use in camera**. Your edit stays open.
+- **Match a shoot** — Hold a photo in the roll and choose **Copy edits**. Pick the other photos and tap **Paste**. Apply the full look, a shortcut like **Grain & glow**, or any selection of the 15 groups. The Undo prompt restores the previous recipes for photos you haven't changed again.
+- **Move a collection** — Use **Settings → My looks** to export or import selected presets. Try the [After Hours pack](presets/After-Hours.shoegaze.json). Its eight recipes use the same engine as the built-in looks.
+
+![After Hours look previews](docs/after-hours.jpg)
 
 ## The editor
 

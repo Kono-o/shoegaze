@@ -38,13 +38,13 @@ fun CharmArt(b: Badge, modifier: Modifier, description: String? = null) {
 }
 
 @Composable
-fun SignatureField(label: String, value: String, update: (String) -> Unit) {
+fun SignatureField(label: String, value: String, hint: String = "Optional", update: (String) -> Unit) {
     Text(label, style = Type.Small, color = Panel.Dim)
     Gap(5.dp)
     BasicTextField(value, update, Modifier.fillMaxWidth().semantics { contentDescription = label }.clip(PrintShape).background(Panel.Lift)
         .padding(horizontal = 14.dp, vertical = 14.dp), singleLine = true,
         textStyle = Type.Body.copy(color = Panel.Ink), cursorBrush = SolidColor(LocalAccent.current.colour),
-        decorationBox = { field -> Box { if (value.isEmpty()) Text("Optional", color = Panel.Dim); field() } })
+        decorationBox = { field -> Box { if (value.isEmpty()) Text(hint, color = Panel.Dim, maxLines = 1); field() } })
 }
 
 @Composable
@@ -61,8 +61,8 @@ fun SignaturePreview(b: Badge, modifier: Modifier) {
 }
 
 @Composable
-fun SignatureSettings(s: Settings, change: (Settings) -> Unit) {
-    var open by remember { mutableStateOf(false) }
+fun SignatureSettings(s: Settings, change: (Settings) -> Unit, fromCamera: (() -> Unit)? = null) {
+    var open by remember { mutableStateOf(fromCamera != null) }
     val view = LocalView.current
     val ctx = LocalContext.current
     val manager = remember { ctx.getSystemService(ShortcutManager::class.java) }
@@ -79,42 +79,41 @@ fun SignatureSettings(s: Settings, change: (Settings) -> Unit) {
     if (!open) return
     var draft by remember { mutableStateOf(s) }
     val b = draft.badge
-    fun edit(next: Settings) { draft = next }
-    Card("Camera & signature", { open = false }, {
-        CardKey("Cancel") { open = false }
-        Pill("Apply", { change(draft.copy(author = draft.author.trim())); open = false }, strong = true)
-    }) {
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            val flip = remember { Animatable(0f) }
-            LaunchedEffect(b.colour, b.shell, b.tilt) { flip.snapTo(1f); flip.animateTo(0f, spring(.62f, 260f)) }
-            Box(Modifier.fillMaxWidth().height(125.dp).clip(CardShape).background(Panel.Black).dots()
-                .clickable(onClickLabel = "Shuffle camera") {
-                    view.tick(); view.cue(); edit(draft.copy(launcher = Launcher.entries.random(), shell = Shell.entries.random(), tilt = Tilt.entries.random()))
-                }, contentAlignment = Alignment.Center) {
-                CharmArt(b, Modifier.size(120.dp).graphicsLayer {
-                    rotationY = 55f * flip.value
-                    rotationZ = 12f * flip.value
-                    cameraDistance = 10 * density
-                })
-                Text("Shuffle", Modifier.align(Alignment.BottomEnd).padding(10.dp), style = Type.Label, color = LocalAccent.current.colour)
+    fun close() { open = false; fromCamera?.invoke() }
+    androidx.compose.ui.window.Dialog(::close, androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxSize().background(Panel.Black).safeDrawingPadding().imePadding(),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            TopBar("Camera & signature", "Cancel", ::close, Glyphs.Close) {
+                Pill("Apply", {
+                    change(draft.copy(author = draft.author.trim()))
+                    view.land(); view.cue(true); close()
+                }, strong = true)
             }
-            Picks(Launcher.entries.map { it to it.label }, draft.launcher, { edit(draft.copy(launcher = it)) }, pad = 0.dp)
-            Picks(Shell.entries.map { it to it.name }, draft.shell, { edit(draft.copy(shell = it)) }, pad = 0.dp)
-            Picks(Tilt.entries.map { it to it.name }, draft.tilt, { edit(draft.copy(tilt = it)) }, pad = 0.dp)
-            SignatureField("Initials", draft.initials) { draft = draft.copy(initials = it.uppercase().filter(Char::isLetterOrDigit).take(2)) }
-            SignatureField("Photo credit", draft.author) { draft = draft.copy(author = it.filterNot(Char::isISOControl).take(32)) }
-            Switch("Shoegaze watermark", "New exports only. Originals stay clean.", draft.watermark) { draft = draft.copy(watermark = it) }
-            if (draft.watermark) SignaturePreview(b, Modifier.fillMaxWidth().height(105.dp))
-            Text("The app drawer uses S Z. Your initials appear inside Shoegaze, on signed photos and on a pinned shortcut.", style = Type.Small, color = Panel.Dim)
-            if (manager.isRequestPinShortcutSupported) Pill("Pin this design", {
-                val ok = runCatching {
-                    val shortcut = ShortcutInfo.Builder(ctx, "charm-" + b.copy(name = "").hashCode())
-                        .setShortLabel("Shoegaze").setIcon(Icon.createWithAdaptiveBitmap(b.bitmap(ctx, 288, true)))
-                        .setIntent(Intent(ctx, MainActivity::class.java).setAction(Intent.ACTION_MAIN)).build()
-                    manager.requestPinShortcut(shortcut, null)
-                }.getOrDefault(false)
-                if (!ok) android.widget.Toast.makeText(ctx, "This launcher couldn’t add the shortcut.", android.widget.Toast.LENGTH_SHORT).show()
-            })
+            Column(Modifier.widthIn(max = 520.dp).fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                CharmStudio(draft) { draft = it }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.width(86.dp)) {
+                        SignatureField("Initials", draft.initials, "S Z") { draft = draft.copy(initials = it.uppercase().filter(Char::isLetterOrDigit).take(2)) }
+                    }
+                    Column(Modifier.weight(1f)) {
+                        SignatureField("Photo credit", draft.author) { draft = draft.copy(author = it.filterNot(Char::isISOControl).take(32)) }
+                    }
+                }
+                Switch("Shoegaze watermark", "New exports only. Originals stay clean.", draft.watermark, leading = Glyphs.Edit) { draft = draft.copy(watermark = it) }
+                if (draft.watermark) SignaturePreview(b, Modifier.fillMaxWidth().height(105.dp))
+                Text("The app drawer uses S Z. Your initials appear inside Shoegaze, on signed photos and on a pinned shortcut.", style = Type.Small, color = Panel.Dim)
+                if (manager.isRequestPinShortcutSupported) Pill("Pin this design", {
+                    val ok = runCatching {
+                        val shortcut = ShortcutInfo.Builder(ctx, "charm-" + b.copy(name = "").hashCode())
+                            .setShortLabel("Shoegaze").setIcon(Icon.createWithAdaptiveBitmap(b.bitmap(ctx, 288, true)))
+                            .setIntent(Intent(ctx, MainActivity::class.java).setAction(Intent.ACTION_MAIN)).build()
+                        manager.requestPinShortcut(shortcut, null)
+                    }.getOrDefault(false)
+                    if (!ok) android.widget.Toast.makeText(ctx, "This launcher couldn’t add the shortcut.", android.widget.Toast.LENGTH_SHORT).show()
+                }, icon = Glyphs.Pin)
+                Gap(16.dp)
+            }
         }
     }
 }

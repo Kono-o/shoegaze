@@ -39,3 +39,27 @@ export function readPreset(data, json, id) {
     blurb: String(l.blurb ?? '').slice(0, 160), era: data.looks.looks.some(x => x.era === l.era) ? l.era : 'Today',
     mix: Number.isFinite(l.mix) ? Math.max(0, Math.min(1, l.mix)) : 1, params };
 }
+
+// Packs contain ordinary v1 presets. Assign fresh IDs so files can't replace existing looks.
+export function readCollection(data, text) {
+  if (new TextEncoder().encode(text).length > 4194304) throw Error('Limit packs to 4 MiB.');
+  const payload = JSON.parse(text);
+  const pack = payload?.kind === 'shoegaze.looks';
+  if (pack && (payload.v !== 1 || !Array.isArray(payload.looks) ||
+      payload.looks.length < 1 || payload.looks.length > 256)) throw Error('Invalid preset pack.');
+  const list = pack ? payload.looks : [payload];
+  return list.map((raw, i) => {
+    const json = JSON.stringify(raw);
+    if (new TextEncoder().encode(json).length > 131072) throw Error('Preset is too large.');
+    return readPreset(data, json, 'my-' + (data.looks.looks.length + i));
+  });
+}
+
+export function collection(looks) {
+  if (!looks.length || looks.length > 256) throw Error('Select 1 to 256 looks.');
+  const text = JSON.stringify({ v: 1, kind: 'shoegaze.looks',
+    looks: looks.map(({name, box, era, blurb, mix, params}) =>
+      ({ v: 1, id: 'shared', cat: 'mine', name, box, era, blurb, mix, params })) });
+  if (new TextEncoder().encode(text).length > 4194304) throw Error('Limit packs to 4 MiB.');
+  return text;
+}

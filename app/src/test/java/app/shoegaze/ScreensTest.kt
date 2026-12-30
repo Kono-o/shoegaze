@@ -252,6 +252,13 @@ class ScreensTest {
         ui.onNodeWithContentDescription("Done with tools").assertDoesNotExist()
         ui.onNodeWithContentDescription("Take photo").assertIsDisplayed()
     }
+    @Test fun charmShortcut() {
+        var opened = false
+        live("shortcut", a = { CameraActions(set = it, design = { opened = true }) })
+        ui.onNodeWithContentDescription("Camera tools").performTouchInput { longClick() }
+        assertTrue(opened)
+        ui.onNodeWithContentDescription("Done with tools").assertDoesNotExist()
+    }
     @Test fun cameraTools() {
         val m = Meters().apply { tilt = 6f; tones = FloatArray(48) { kotlin.math.sin(it / 9f).coerceAtLeast(0f) }; tones!![47] = 0.9f }
         val s = live("camera-tools-off", meters = m); tap("Camera tools")
@@ -279,6 +286,25 @@ class ScreensTest {
     @Test fun cameraTrouble() { live("camera-trouble", cam.copy(can = can, trouble = "Another app is using the camera. Close it and the picture will come back.")) }
     @Test @Config(qualifiers = "w320dp-h568dp-320dpi") fun cameraSmall() { live("camera-small"); ui.onNodeWithContentDescription("Take photo").assertIsDisplayed(); tap("Camera tools"); snap("camera-small-tools") }
     @Test @Config(qualifiers = "w360dp-h740dp-420dpi") fun cameraBigText() { ui.activity.resources.configuration.fontScale = 1.3f; live("camera-big-text"); ui.onNodeWithContentDescription("Take photo").assertIsDisplayed() }
+    @Test fun charmGestures() {
+        var s by mutableStateOf(Settings())
+        show("charm-start") { SettingsScreen(s, "0.0.1", can, SettingsActions(set = { s = it })) }
+        ui.onNodeWithText("Camera & signature").performClick()
+        tap("Camera charm")
+        ui.onNodeWithText("Alloy").assertIsSelected()
+        ui.onNodeWithContentDescription("Camera charm").performTouchInput { swipeRight() }
+        ui.onNodeWithText("Right").assertIsSelected()
+        ui.onNodeWithText("Classic").performTouchInput { swipe(center, center + off(width * 2f, 0f)) }
+        ui.onNodeWithText("Ice").assertIsSelected()
+        ui.waitForIdle()
+        dialog("charm-ice")
+        tap("Undo design change")
+        ui.onNodeWithText("Classic").assertIsSelected()
+        tap("Undo design change")
+        ui.onNodeWithText("Left").assertIsSelected()
+        tap("Cancel")
+        assertEquals(Settings(), s)
+    }
     @Test fun signature() {
         var s by mutableStateOf(Settings())
         show("signature") { SettingsScreen(s, "0.0.1", can, SettingsActions(set = { s = it })) }
@@ -363,6 +389,41 @@ class ScreensTest {
         assertEquals(e.started, e.recipe)
         assertFalse(e.canUndo)
     }
+    @Test fun packPicker() {
+        var size = 0
+        val list = testData.looks.take(6)
+        show("pack-page") { PackPicker(list, true, {}) { size = it.size } }
+        ui.onNodeWithText(list.first().name).performClick()
+        ui.waitForIdle()
+        dialog("pack")
+        ui.onNodeWithText("Import 5").performClick()
+        assertEquals(5, size)
+    }
+    @Test fun mixLooks() {
+        val e = editor("before-mix", "looks")
+        tap("Mix looks")
+        snap("mix")
+        ui.onNodeWithText("Grain").performScrollTo().performClick()
+        assertFalse(e.canUndo)
+        ui.onNodeWithText("Customize").performClick()
+        ui.onNode(hasText("Light") and hasAnyAncestor(isDialog())).performClick()
+        ui.onNodeWithText("Done").performClick()
+        ui.onNodeWithText("Apply").performClick()
+        assertTrue(e.canUndo)
+        tap("Undo")
+        assertEquals(e.started, e.recipe)
+    }
+    @Test fun selectivePaste() {
+        var selected = emptySet<app.shoegaze.engine.GradePart>()
+        show("paste-start") { RollScreen(testData, shots, emptySet(), true, RollActions(pasteEdits = { _, parts -> selected = parts })) }
+        ui.onAllNodesWithContentDescription("Photo on", substring = true)[0].performTouchInput { longClick() }
+        ui.onNodeWithText("Paste").performClick()
+        ui.onNodeWithText("Grain & glow").performClick()
+        ui.waitForIdle()
+        dialog("paste")
+        ui.onNodeWithText("Apply to 1").performClick()
+        assertEquals(2, selected.size)
+    }
     @Test fun editLooks() { val e = editor("looks", "looks"); tap("Tide Pool"); assertEquals("tide-pool", e.recipe.look); tap("Undo"); assertEquals("shoegaze", e.recipe.look); cell("Strength"); ruler("Strength").performTouchInput { swipeRight(centerX, centerX + 300) }; assertTrue(e.recipe.strength < 0.9f); snap("edit-looks-strength"); tap("More for this look"); dialog("edit-looks-more") }
     @Test fun drawer() {
         val e = editor("unfolded", "light")
@@ -378,6 +439,17 @@ class ScreensTest {
         ruler("Contrast").assertIsDisplayed()
         assertEquals(before, e.recipe)
     }
+    @Test fun quickAdjust() {
+        val e = editor("quick-start", "light")
+        val before = e.list("contrast")[0]
+        ui.onNode(hasContentDescription("Contrast") and isSelectable()).performTouchInput {
+            swipe(center, center + off(0f, -185f))
+        }
+        assertTrue(e.list("contrast")[0] > before)
+        tap("Undo")
+        assertEquals(e.started, e.recipe)
+    }
+
     @Test fun editLight() {
         val e = editor("light", "light", Recipe("shoegaze", params = mapOf("shadows" to listOf(.4f), "highlights" to listOf(-.6f)))); cell("Contrast")
         ruler("Contrast").performTouchInput { swipeLeft(centerX, left + 40) }; assertTrue(e.list("contrast")[0] > 0.2f); snap("edit-light")

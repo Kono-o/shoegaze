@@ -6,6 +6,8 @@ import app.shoegaze.engine.lookFromJson
 import app.shoegaze.engine.parse
 import app.shoegaze.engine.recipeFromJson
 import app.shoegaze.engine.toJson
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -80,7 +82,21 @@ class Roll(private val root: File) {
     fun saved(id: String, uri: String) { find(id)?.let { File(it.dir, "saved").appendText(uri + "\n") } }
 
     fun update(shot: Shot) { write(shot); replace(shot) }
-    fun thumbReady(id: String) = _shots.value.firstOrNull { it.id == id }?.let { replace(it.copy(thumbStamp = System.nanoTime())) } ?: Unit
+    /** Prepare large recipes off the UI thread. Commit only if the photo still has the same edits. */
+    suspend fun syncRecipe(before: Shot, next: Recipe): Shot? {
+        val temp = File(before.dir, "recipe.sync")
+        try {
+            withContext(Dispatchers.IO) { temp.writeText(next.toJson().toString()) }
+            val current = find(before.id)?.takeIf { it.recipe == before.recipe } ?: return null
+            if (!temp.renameTo(File(current.dir, "recipe.json"))) throw java.io.IOException("Cannot save edits")
+            return current.copy(recipe = next).also(::replace)
+        } finally { temp.delete() }
+    }
+
+    fun thumbReady(id: String) {
+        val stamp = System.nanoTime()
+        _shots.update { list -> list.map { if (it.id == id) it.copy(thumbStamp = stamp) else it } }
+    }
     fun find(id: String) = _shots.value.firstOrNull { it.id == id }
 
     fun delete(id: String) {
@@ -106,10 +122,15 @@ class LookBook(private val file: File) {
         _stars.value = runCatching { (o["stars"] as JsonArray).map { it.jsonPrimitive.content }.toSet() }.getOrDefault(emptySet())
     }
     fun replace(l: Look) { _mine.update { list -> list.map { if (it.id == l.id) l else it } }; save() }
-    fun add(l: Look) { _mine.update { listOf(l) + it }; save() }
+    fun add(l: Look) = addAll(listOf(l))
+    fun addAll(looks: List<Look>) {
+        val combined = looks + _mine.value
+        save(combined)
+        _mine.value = combined
+    }
     fun remove(id: String) { _mine.update { l -> l.filter { it.id != id } }; _stars.update { it - id }; save() }
     fun star(id: String) { _stars.update { if (id in it) it - id else it + id }; save() }
-    private fun save() = writeSafely(file, JsonObject(mapOf("looks" to JsonArray(_mine.value.map { it.toJson() }), "stars" to JsonArray(_stars.value.map(::JsonPrimitive)))).toString())
+    private fun save(looks: List<Look> = _mine.value) = writeSafely(file, JsonObject(mapOf("looks" to JsonArray(looks.map { it.toJson() }), "stars" to JsonArray(_stars.value.map(::JsonPrimitive)))).toString())
 }
 
 /** Write beside, then swap in, so a crash halfway can't leave half a file. */

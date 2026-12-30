@@ -19,6 +19,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.sp
@@ -165,14 +166,26 @@ fun EditScreen(edit: Edit, looks: List<Look>, saving: Boolean, a: EditActions, p
             pulling = false
         })
     var trial by remember { mutableStateOf<Recipe?>(null) }
+    var donor by remember(edit) { mutableStateOf<Look?>(null) }
+    var parts by remember(edit) { mutableStateOf(GradePart.creative) }
+    var amount by remember(edit) { mutableFloatStateOf(.5f) }
+    val second = donor
+    val mix = remember(r, second) { second?.let { GradeMix(data, r, Recipe().load(it)) } }
+    val preview = remember(mix, parts, amount) { mix?.preview(parts, amount) }
+    fun cancelMix() { donor = null; comparing = false }
+    androidx.activity.compose.BackHandler(second != null) { cancelMix() }
     val cropping = !folded && section == Section.Crop
     val placing = !folded && (section == Section.Areas || section == Section.Retouch || tab == "focus")
     LaunchedEffect(r, section) { if (section == Section.Areas && hand.area !in edit.areas) hand.area = edit.areas.firstOrNull() ?: 0 }
 
     // What the engine should be drawing right now. Cropping shows the whole picture; handles need the frame out of the way.
     val m = edit.area(hand.area); val show = !folded && section == Section.Areas && hand.area in edit.areas && (hand.show || hand.painting && hand.over || m[0].roundToInt() !in 1..2 && (8 until Geometry.STRIDE).all { m[it] == 0f })
-    LaunchedEffect(r, trial, comparing, cropping, placing, show, hand.area) {
-        var v = data.resolve(if (comparing) Recipe(photo = r.photo.filterKeys { it !in RETOUCH }) else trial ?: r)
+    LaunchedEffect(r, trial, preview, comparing, cropping, placing, show, hand.area) {
+        var v = data.resolve(when {
+            preview != null -> if (comparing) r else preview
+            comparing -> Recipe(photo = r.photo.filterKeys { it !in RETOUCH })
+            else -> trial ?: r
+        })
         if (cropping) v = v.with("crop", 0f, 0f, 1f, 1f).with("frame", 0f)
         if (placing) v = v.with("frame", 0f)
         if (show && !comparing) v = v.with("mask_show", hand.area + 1f)
@@ -181,110 +194,130 @@ fun EditScreen(edit: Edit, looks: List<Look>, saving: Boolean, a: EditActions, p
 
     Box(Modifier.fillMaxSize().background(Panel.Black)) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().then(if (choosing) Modifier.clearAndSetSemantics {} else Modifier)) {
-            Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 4.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Key(Glyphs.Close, "Close photo", a.back)
-                Spacer(Modifier.weight(1f))
-                Key(Glyphs.Undo, "Undo", edit::undo, Modifier.width(44.dp), enabled = edit.canUndo)
-                Key(Glyphs.Redo, "Redo", edit::redo, Modifier.width(44.dp), enabled = edit.canRedo)
-                val ink by animateColorAsState(if (comparing) LocalAccent.current.colour else Panel.Ink, label = "compare")
-                Box(Modifier.size(44.dp, 48.dp).pointerInput(Unit) { awaitEachGesture { awaitFirstDown(); comparing = true; view.tick(); waitForUpOrCancellation(); comparing = false } }
-                    .semantics { contentDescription = "Hold to see the original"; role = Role.Button; onClick { comparing = !comparing; true } }, contentAlignment = Alignment.Center) { Icon(Glyphs.Compare, null, tint = ink) }
-                Key(Glyphs.Share, "Share photo", a.share, Modifier.width(44.dp), enabled = !saving)
-                Pill(if (saving) "Saving" else "Save", a.save, Modifier.padding(start = 6.dp).height(40.dp), strong = true, enabled = !saving)
-            }
-            Table(edit, hand, if (folded) Section.Adjust else section, if (folded) "light" else tab,
-                touch.takeUnless { folded }, comparing, picture, { comparing = it }, Modifier.weight(1f).fillMaxWidth())
-            val touched = remember(r) { touched(data, r) }
-            // Keep the drawer composed at full size so panel scroll and selection survive inspection.
-            val drawer = Modifier.clipToBounds().layout { measurable, constraints ->
-                val panel = measurable.measure(constraints)
-                val amount = if (pulling) progress else fold.coerceIn(0f, 1f)
-                layout(panel.width, (panel.height * (1 - amount)).roundToInt()) {
-                    if (amount < 1f) panel.placeWithLayer(0, 0) {
-                        transformOrigin = TransformOrigin(.5f, 0f)
-                        rotationX = -82f * amount
-                        alpha = 1 - amount * amount
+            if (second != null && preview != null) {
+                TopBar("Mix looks", "Cancel mix", ::cancelMix, Glyphs.Close) {
+                    Key(Glyphs.Compare, "Compare with first look", { comparing = !comparing }, on = comparing)
+                    Pill("Apply", { edit.step(preview); cancelMix() }, strong = true, enabled = amount > 0f)
+                }
+                Table(edit, hand, Section.Looks, "looks", null, comparing, picture, { comparing = it },
+                    Modifier.weight(1f).fillMaxWidth())
+                val limit = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp * .42f
+                Column(Modifier.fillMaxWidth().heightIn(max = minOf(294.dp, limit)).verticalScroll(rememberScrollState())) {
+                    MixDrawer(looks, data, stars, a, second, { donor = it }, parts, { parts = it }, amount, { amount = it })
+                }
+            } else {
+                Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 4.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Key(Glyphs.Close, "Close photo", a.back)
+                    Spacer(Modifier.weight(1f))
+                    Key(Glyphs.Undo, "Undo", edit::undo, Modifier.width(44.dp), enabled = edit.canUndo)
+                    Key(Glyphs.Redo, "Redo", edit::redo, Modifier.width(44.dp), enabled = edit.canRedo)
+                    val ink by animateColorAsState(if (comparing) LocalAccent.current.colour else Panel.Ink, label = "compare")
+                    Box(Modifier.size(44.dp, 48.dp).pointerInput(Unit) { awaitEachGesture { awaitFirstDown(); comparing = true; view.tick(); waitForUpOrCancellation(); comparing = false } }
+                        .semantics { contentDescription = "Hold to see the original"; role = Role.Button; onClick { comparing = !comparing; true } }, contentAlignment = Alignment.Center) { Icon(Glyphs.Compare, null, tint = ink) }
+                    Key(Glyphs.Share, "Share photo", a.share, Modifier.width(44.dp), enabled = !saving)
+                    Pill(if (saving) "Saving" else "Save", a.save, Modifier.padding(start = 6.dp).height(40.dp), strong = true, enabled = !saving)
+                }
+                Table(edit, hand, if (folded) Section.Adjust else section, if (folded) "light" else tab,
+                    touch.takeUnless { folded }, comparing, picture, { comparing = it }, Modifier.weight(1f).fillMaxWidth())
+                val touched = remember(r) { touched(data, r) }
+                // Keep the drawer composed at full size so panel scroll and selection survive inspection.
+                val drawer = Modifier.clipToBounds().layout { measurable, constraints ->
+                    val panel = measurable.measure(constraints)
+                    val amount = if (pulling) progress else fold.coerceIn(0f, 1f)
+                    layout(panel.width, (panel.height * (1 - amount)).roundToInt()) {
+                        if (amount < 1f) panel.placeWithLayer(0, 0) {
+                            transformOrigin = TransformOrigin(.5f, 0f)
+                            rotationX = -82f * amount
+                            alpha = 1 - amount * amount
+                        }
+                    }
+                }.then(if (folded) Modifier.clearAndSetSemantics {} else Modifier)
+                AnimatedContent(section, drawer, transitionSpec = { (fadeIn(tween(150)) + slideInVertically(spring(0.9f, 700f)) { it / 10 }) togetherWith fadeOut(tween(80)) }, label = "section") { s ->
+                    val t = tabs.getValue(s)
+                    Column(Modifier.ruled().padding(bottom = 8.dp)) {
+                        Box(Modifier.fillMaxWidth().height(44.dp).then(pullDrawer)) { when (s) {
+                            Section.Looks -> LookHead(edit, looks, a, stars, mix = {
+                                comparing = false
+                                amount = .5f
+                                parts = GradePart.creative
+                                donor = looks.firstOrNull { it.id != r.look && it.id in stars }
+                                    ?: looks.firstOrNull { it.id == "neon-800t" && it.id != r.look }
+                                    ?: looks.firstOrNull { it.id != r.look }
+                            }) { choosing = true }
+                            Section.Areas -> AreaHead(edit, hand)
+                            Section.Crop -> CropShapes(edit, hand)
+                            else -> Tabs(s.tabs, t, { view.tick(); tabs[s] = it; hand.spot = -1 }, marked = touched)
+                        } }
+                        Box(Modifier.fillMaxWidth().height(DRAWER)) { key(t) { when {
+                            s == Section.Looks -> LooksPanel(edit, looks, a, stars)
+                            s == Section.Areas -> AreasPanel(edit, hand)
+                            s == Section.Crop -> CropPanel(edit, hand)
+                            t == "curve" -> CurvePanel(r.curves ?: data.lookOf(r).curves ?: FLAT_CURVES, { edit.set(edit.recipe.copy(curves = it)) }, edit::keep)
+                            t == "mix" -> MixPanel(edit)
+                            t == "grade" -> GradePanel(edit)
+                            t == "luts" -> LutPanel(edit, luts, a)
+                            t == "heal" -> HealPanel(edit, hand)
+                            s == Section.Retouch -> TouchPanel(edit, hand, Touch.valueOf(t))
+                            else -> SliderPanel(edit, t)
+                        } } }
                     }
                 }
-            }.then(if (folded) Modifier.clearAndSetSemantics {} else Modifier)
-            AnimatedContent(section, drawer, transitionSpec = { (fadeIn(tween(150)) + slideInVertically(spring(0.9f, 700f)) { it / 10 }) togetherWith fadeOut(tween(80)) }, label = "section") { s ->
-                val t = tabs.getValue(s)
-                Column(Modifier.ruled().padding(bottom = 8.dp)) {
-                    Box(Modifier.fillMaxWidth().height(44.dp).then(pullDrawer)) { when (s) {
-                        Section.Looks -> LookHead(edit, looks, a, stars) { choosing = true }
-                        Section.Areas -> AreaHead(edit, hand)
-                        Section.Crop -> CropShapes(edit, hand)
-                        else -> Tabs(s.tabs, t, { view.tick(); tabs[s] = it; hand.spot = -1 }, marked = touched)
-                    } }
-                    Box(Modifier.fillMaxWidth().height(DRAWER)) { key(t) { when {
-                        s == Section.Looks -> LooksPanel(edit, looks, a, stars)
-                        s == Section.Areas -> AreasPanel(edit, hand)
-                        s == Section.Crop -> CropPanel(edit, hand)
-                        t == "curve" -> CurvePanel(r.curves ?: data.lookOf(r).curves ?: FLAT_CURVES, { edit.set(edit.recipe.copy(curves = it)) }, edit::keep)
-                        t == "mix" -> MixPanel(edit)
-                        t == "grade" -> GradePanel(edit)
-                        t == "luts" -> LutPanel(edit, luts, a)
-                        t == "heal" -> HealPanel(edit, hand)
-                        s == Section.Retouch -> TouchPanel(edit, hand, Touch.valueOf(t))
-                        else -> SliderPanel(edit, t)
-                    } } }
-                }
-            }
-            BoxWithConstraints(Modifier.fillMaxWidth().height(74.dp).then(pullDrawer)) {
-                val width = maxOf(maxWidth / Section.entries.size, 52.dp * LocalDensity.current.fontScale.coerceAtLeast(1f))
-                val scroll = rememberScrollState()
-                val offset = with(LocalDensity.current) { (width * section.ordinal + width / 2 - maxWidth / 2).roundToPx() }
-                LaunchedEffect(offset) { scroll.animateScrollTo(offset.coerceAtLeast(0)) }
-                Row(Modifier.horizontalScroll(scroll).padding(top = 15.dp, bottom = 2.dp)) {
-                    for (s in Section.entries) {
-                        val on = s == section
-                        val accent = when (s) {
-                            Section.Looks -> Tab.of("dream")
-                            Section.Adjust -> Tab.Slate
-                            Section.Retouch -> Tab.Plum
-                            Section.Areas -> Tab.Teal
-                            Section.Film -> Tab.Bronze
-                            Section.Effects -> Tab.Brick
-                            Section.Crop -> Tab.Moss
-                        }
-                        val ink by animateColorAsState(if (on) accent else Panel.Dim, label = "dock")
-                        val source = remember { MutableInteractionSource() }
-                        val fill by animateColorAsState(if (on) accent.copy(alpha = 0.16f) else Panel.Black, label = "tool")
-                        Column(Modifier.width(width).fillMaxHeight()
-                            .selectable(on, source, null, role = Role.Tab) {
-                                if (on) foldTo(!folded) else {
-                                    folded = false
-                                    view.tick()
-                                    section = s
-                                    hand.show = false
-                                    hand.over = false
-                                    hand.adding = false
-                                    hand.rub = false
-                                }
-                            }.gives(source), Arrangement.Center, Alignment.CenterHorizontally) {
-                            Box(Modifier.size(42.dp, 30.dp).clip(PillShape).background(fill), contentAlignment = Alignment.Center) {
-                                Icon(s.icon, null, Modifier.size(22.dp), tint = accent)
-                                if (s != Section.Looks && s.tabs.any { it.first in touched }) {
-                                    Box(Modifier.align(Alignment.TopEnd).offset((-4).dp, 3.dp).size(5.dp)
-                                        .clip(PillShape).background(accent))
-                                }
+                BoxWithConstraints(Modifier.fillMaxWidth().height(74.dp).then(pullDrawer)) {
+                    val width = maxOf(maxWidth / Section.entries.size, 52.dp * LocalDensity.current.fontScale.coerceAtLeast(1f))
+                    val scroll = rememberScrollState()
+                    val offset = with(LocalDensity.current) { (width * section.ordinal + width / 2 - maxWidth / 2).roundToPx() }
+                    LaunchedEffect(offset) { scroll.animateScrollTo(offset.coerceAtLeast(0)) }
+                    Row(Modifier.horizontalScroll(scroll).padding(top = 15.dp, bottom = 2.dp)) {
+                        for (s in Section.entries) {
+                            val on = s == section
+                            val accent = when (s) {
+                                Section.Looks -> Tab.of("dream")
+                                Section.Adjust -> Tab.Slate
+                                Section.Retouch -> Tab.Plum
+                                Section.Areas -> Tab.Teal
+                                Section.Film -> Tab.Bronze
+                                Section.Effects -> Tab.Brick
+                                Section.Crop -> Tab.Moss
                             }
-                            Text(s.label, Modifier.padding(top = 3.dp), color = ink,
-                                style = Type.Label.copy(fontSize = 11.sp), maxLines = 1, softWrap = false)
+                            val ink by animateColorAsState(if (on) accent else Panel.Dim, label = "dock")
+                            val source = remember { MutableInteractionSource() }
+                            val fill by animateColorAsState(if (on) accent.copy(alpha = 0.16f) else Panel.Black, label = "tool")
+                            Column(Modifier.width(width).fillMaxHeight()
+                                .selectable(on, source, null, role = Role.Tab) {
+                                    if (on) foldTo(!folded) else {
+                                        folded = false
+                                        view.tick()
+                                        section = s
+                                        hand.show = false
+                                        hand.over = false
+                                        hand.adding = false
+                                        hand.rub = false
+                                    }
+                                }.gives(source), Arrangement.Center, Alignment.CenterHorizontally) {
+                                Box(Modifier.size(42.dp, 30.dp).clip(PillShape).background(fill), contentAlignment = Alignment.Center) {
+                                    Icon(s.icon, null, Modifier.size(22.dp), tint = accent)
+                                    if (s != Section.Looks && s.tabs.any { it.first in touched }) {
+                                        Box(Modifier.align(Alignment.TopEnd).offset((-4).dp, 3.dp).size(5.dp)
+                                            .clip(PillShape).background(accent))
+                                    }
+                                }
+                                Text(s.label, Modifier.padding(top = 3.dp), color = ink,
+                                    style = Type.Label.copy(fontSize = 11.sp), maxLines = 1, softWrap = false)
+                            }
                         }
                     }
-                }
-                val label = if (folded) "Show editing tools" else "Hide editing tools"
-                Box(Modifier.align(Alignment.TopCenter).size(90.dp, 16.dp)
-                    .pointerInput(folded) { detectTapGestures { foldTo(!folded) } }
-                    .semantics { role = Role.Button; contentDescription = label; onClick { foldTo(!folded); true } },
-                    contentAlignment = Alignment.Center) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Spacer(Modifier.size(18.dp, 1.dp).background(Panel.Faint))
-                        Icon(Glyphs.Down, null, Modifier.size(16.dp).graphicsLayer {
-                            rotationZ = 180f * if (pulling) progress else fold
-                        }, tint = Panel.Dim)
-                        Spacer(Modifier.size(18.dp, 1.dp).background(Panel.Faint))
+                    val label = if (folded) "Show editing tools" else "Hide editing tools"
+                    Box(Modifier.align(Alignment.TopCenter).size(90.dp, 16.dp)
+                        .pointerInput(folded) { detectTapGestures { foldTo(!folded) } }
+                        .semantics { role = Role.Button; contentDescription = label; onClick { foldTo(!folded); true } },
+                        contentAlignment = Alignment.Center) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Spacer(Modifier.size(18.dp, 1.dp).background(Panel.Faint))
+                            Icon(Glyphs.Down, null, Modifier.size(16.dp).graphicsLayer {
+                                rotationZ = 180f * if (pulling) progress else fold
+                            }, tint = Panel.Dim)
+                            Spacer(Modifier.size(18.dp, 1.dp).background(Panel.Faint))
+                        }
                     }
                 }
             }

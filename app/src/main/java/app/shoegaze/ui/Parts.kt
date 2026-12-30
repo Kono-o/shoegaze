@@ -146,22 +146,23 @@ fun Pill(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, stro
 
 /** One of a few. The picked one is white, like the lit figure on a lens barrel. */
 @Composable
-fun Pick(label: String, on: Boolean, modifier: Modifier = Modifier, icon: ImageVector? = null, enabled: Boolean = true, onClick: () -> Unit) {
+fun Pick(label: String, on: Boolean, modifier: Modifier = Modifier, icon: ImageVector? = null, enabled: Boolean = true, sample: (@Composable (Color) -> Unit)? = null, onClick: () -> Unit) {
     val view = LocalView.current
     val back by animateColorAsState(if (on) Panel.Ink else Panel.Lift, tween(135), label = "pick")
     val ink by animateColorAsState(if (on) Panel.Black else Panel.Ink, tween(135), label = "pick ink")
     Row(modifier.heightIn(min = 46.dp).clip(RoundedCornerShape(13.dp)).background(back).selectable(on, enabled = enabled, role = Role.RadioButton) { if (!on) { view.tick(); view.cue() }; onClick() }.alpha(if (enabled) 1f else 0.4f).padding(horizontal = 15.dp), Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
-        if (icon != null) Icon(icon, null, Modifier.size(18.dp), tint = ink)
+        sample?.invoke(ink)
+        if (icon != null) Icon(icon, null, Modifier.size(18.dp), tint = if (on) ink else toolInk(icon))
         Text(label, color = ink, style = Type.Small.copy(fontSize = 14.sp), maxLines = 1)
     }
 }
 
 /** A sideways row of [Pick]s that brings the chosen one into view. */
 @Composable
-fun <T> Picks(items: List<Pair<T, String>>, picked: T?, onPick: (T) -> Unit, modifier: Modifier = Modifier, pad: Dp = 16.dp) {
+fun <T> Picks(items: List<Pair<T, String>>, picked: T?, onPick: (T) -> Unit, modifier: Modifier = Modifier, pad: Dp = 16.dp, symbol: (T) -> ImageVector? = { null }) {
     val state = rememberLazyListState(); val at = items.indexOfFirst { it.first == picked }
     LaunchedEffect(at) { state.reveal(at) }
-    LazyRow(modifier.fillMaxWidth(), state, PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(6.dp)) { items(items) { (id, label) -> Pick(label, id == picked) { onPick(id) } } }
+    LazyRow(modifier.fillMaxWidth(), state, PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(6.dp)) { items(items) { (id, label) -> Pick(label, id == picked, icon = symbol(id), sample = choiceArt(id, label)) { onPick(id) } } }
 }
 
 suspend fun LazyListState.reveal(at: Int) {
@@ -172,7 +173,7 @@ suspend fun LazyListState.reveal(at: Int) {
 
 /** Words in a row, one of them current. A tab in its family's colour runs under it. */
 @Composable
-fun <T> Tabs(items: List<Pair<T, String>>, picked: T, onPick: (T) -> Unit, modifier: Modifier = Modifier, marked: Set<T> = emptySet(), colour: (T) -> Color = { Panel.Ink }) {
+fun Tabs(items: List<Pair<String, String>>, picked: String, onPick: (String) -> Unit, modifier: Modifier = Modifier, marked: Set<String> = emptySet(), colour: (String) -> Color = { toolInk(tabSymbol(it)) }) {
     val a = LocalAccent.current; val state = rememberLazyListState(); val index = items.indexOfFirst { it.first == picked }
     LaunchedEffect(index) { state.reveal(index) }
     LazyRow(modifier.fillMaxWidth(), state, contentPadding = PaddingValues(horizontal = 8.dp)) {
@@ -182,7 +183,14 @@ fun <T> Tabs(items: List<Pair<T, String>>, picked: T, onPick: (T) -> Unit, modif
                 val h = 1.5.dp.toPx(); val pad = 11.dp.toPx(); val full = size.width - pad * 2
                 drawRoundRect(colour(id), Offset(size.width / 2 - full * w / 2, size.height - h - 3.dp.toPx()), Size(full * w, h), CornerRadius(h))
             }.padding(horizontal = 11.dp), contentAlignment = Alignment.Center) {
-                Text(label, color = if (on) Panel.Ink else Panel.Dim, style = Type.Body.copy(fontSize = 15.sp), maxLines = 1)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(tabSymbol(id), null, Modifier.size(18.dp).graphicsLayer {
+                        scaleX = .92f + w * .15f
+                        scaleY = scaleX
+                        rotationZ = (1f - w) * -5f
+                    }, tint = colour(id))
+                    Text(label, color = if (on) Panel.Ink else Panel.Dim, style = Type.Body.copy(fontSize = 15.sp), maxLines = 1)
+                }
                 if (id in marked) Box(Modifier.align(Alignment.TopEnd).padding(top = 9.dp).offset(x = 8.dp).size(5.dp).clip(CircleShape).background(a.colour))
             }
         }
@@ -191,7 +199,7 @@ fun <T> Tabs(items: List<Pair<T, String>>, picked: T, onPick: (T) -> Unit, modif
 
 /** A label over a reading. Bright label: you changed it. [tight] cells share the width of the screen, so long readings are set smaller. */
 @Composable
-fun Cell(label: String, value: String, open: Boolean, changed: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, tight: Boolean = false) {
+fun Cell(label: String, value: String, open: Boolean, changed: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, tight: Boolean = false, symbol: ImageVector? = null) {
     val a = LocalAccent.current
     val ink by animateColorAsState(if (open || changed) a.colour else Panel.Dim, label = "meter")
     val fill by animateColorAsState(if (open) Panel.Lift else Color.Transparent, label = "meter fill")
@@ -205,8 +213,11 @@ fun Cell(label: String, value: String, open: Boolean, changed: Boolean, onClick:
             if (enabled) onClick { onClick(); true } else disabled()
         }.alpha(if (enabled) 1f else 0.4f).padding(horizontal = if (tight) 5.dp else 10.dp), Arrangement.Center) {
         Text(label.uppercase(), color = ink, style = Type.Meter, maxLines = 1, softWrap = false)
-        Text(value, color = Panel.Ink, style = if (tight && value.length > 4) Type.Reading.copy(fontSize = 15.sp) else Type.Reading,
-            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            if (symbol != null) Icon(symbol, null, Modifier.size(16.dp), tint = toolInk(symbol))
+            Text(value, color = Panel.Ink, style = if (tight && value.length > 4) Type.Reading.copy(fontSize = 15.sp) else Type.Reading,
+                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -227,7 +238,7 @@ fun Gauges(all: List<Gauge>, open: String?, onOpen: (String) -> Unit, onDone: ()
     LaunchedEffect(at) { state.reveal(at) }
     Column(modifier) {
         LazyRow(Modifier.fillMaxWidth().ruled(), state) {
-            itemsIndexed(all, key = { _, g -> g.id }) { _, g -> Cell(g.label, if (g.options.isEmpty()) g.show(g.value) else g.options.getOrElse(g.value.roundToInt()) { "" }, g === now, g.changed, { onOpen(g.id) }, Modifier.widthIn(min = 72.dp)) }
+            itemsIndexed(all, key = { _, g -> g.id }) { _, g -> Cell(g.label, if (g.options.isEmpty()) g.show(g.value) else g.options.getOrElse(g.value.roundToInt()) { "" }, g === now, g.changed, { onOpen(g.id) }, Modifier.widthIn(min = 72.dp).quickAdjust(g, { onOpen(g.id) }, onDone), symbol = gaugeSymbol(g.id)) }
         }
         key(now.id) {
             if (now.options.isEmpty()) Ruler(now.label, now.value, now.min, now.max, now.rest, now.set, onDone = onDone, show = now.show)

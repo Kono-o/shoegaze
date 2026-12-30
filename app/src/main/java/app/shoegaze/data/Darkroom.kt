@@ -104,6 +104,8 @@ class Darkroom(private val context: Context, val data: EngineData, val roll: Rol
     }
 
     private suspend fun render(shot: Shot, toGallery: Boolean, to: Uri? = null): Uri? = lock.withLock {
+        // A newer edit or an Undo can arrive before a queued preview gets the GPU.
+        if (!toGallery && roll.find(shot.id)?.recipe != shot.recipe) return@withLock null
         val values = data.resolve(shot.recipe)
         // The roll stays usable even if this GPU cannot develop a native print.
         load(shot, THUMB_SOURCE)

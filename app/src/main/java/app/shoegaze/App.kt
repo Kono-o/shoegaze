@@ -157,7 +157,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         if (!s.can.allows(s.mode, s.front)) s = s.copy(mode = Mode.Photo)
         cam = s
         if (s.twice != old.twice && s.twice != Twice.Second) { half.delete(); stage.setSecond(null) }
-        if (s.recipe != old.recipe || s.framed != old.framed || s.twice != old.twice || s.mode != old.mode || s.depth != old.depth) stage.show(liveValues())
+        if (place == Place.Camera && (s.recipe != old.recipe || s.framed != old.framed || s.twice != old.twice || s.mode != old.mode || s.depth != old.depth)) stage.show(liveValues())
         if (s.recipe != old.recipe || s.shape != old.shape || s.depth != old.depth || s.lapse != old.lapse) prefs.edit { putString("recipe", s.recipe.toJson().toString()); putString("shape", s.shape.name); putFloat("depth", s.depth); putInt("lapse", s.lapse) }
         if (s.brightness != old.brightness) rig.exposure(s.brightness)
         if (s.pro != old.pro) rig.tune(s.pro)
@@ -493,13 +493,44 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         for (id in ids) roll.find(id)?.takeIf { it.film == null }?.let { s -> runCatching { darkroom.export(s) }.onSuccess { n++ } }
         say(if (n == ids.size) "Saved $n to your gallery" else "Saved $n of ${ids.size}. Check there's free space and try the rest again.")
     }
-    fun paste(ids: Set<String>) {
-        val c = copied ?: return
-        for (id in ids) roll.find(id)?.takeIf { it.film == null }?.let { s ->
-            // Crop, masks, retouching and the date belong to the photo, so they stay as they were.
-            val n = s.copy(recipe = c.copy(photo = s.recipe.photo, strokes = s.recipe.strokes)); roll.update(n); darkroom.develop(n, toGallery = false)
+    private var syncing = false
+
+    fun paste(ids: Set<String>, parts: Set<GradePart>) {
+        val source = copied ?: return
+        if (parts.isEmpty()) return
+        syncGrades(ids, undoable = true) { shot ->
+            if (parts == GradePart.all) source.copy(photo = shot.recipe.photo, strokes = shot.recipe.strokes)
+            else GradeMix(data, shot.recipe, source).preview(parts)
         }
-        say("Pasted onto ${ids.size} ${if (ids.size == 1) "photo" else "photos"}")
+    }
+
+    private fun syncGrades(ids: Set<String>, undoable: Boolean, change: (Shot) -> Recipe?) {
+        if (syncing) return say("Finishing the previous batch")
+        syncing = true
+        viewModelScope.launch {
+            val changes = mutableMapOf<String, Pair<Recipe, Recipe>>()
+            var failed = 0
+            try {
+                for (id in ids) {
+                    val shot = roll.find(id)?.takeIf { it.film == null } ?: continue
+                    try {
+                        val next = withContext(Dispatchers.Default) { change(shot)?.takeUnless { it == shot.recipe } } ?: continue
+                        val updated = roll.syncRecipe(shot, next) ?: continue
+                        changes[id] = shot.recipe to next
+                        darkroom.develop(updated, toGallery = false)
+                    } catch (_: java.io.IOException) { failed++ }
+                }
+            } finally { syncing = false }
+            val n = changes.size
+            val result = if (undoable) "Updated" else "Restored"
+            val message = "$result $n " + (if (n == 1) "photo" else "photos") +
+                (if (failed > 0) " · $failed failed" else "")
+            notice.value = if (!undoable || n == 0) Note(message) else Note(message, "Undo") {
+                syncGrades(changes.keys, undoable = false) { current ->
+                    changes[current.id]?.takeIf { it.second == current.recipe }?.first
+                }
+            }
+        }
     }
     fun updateLook() {
         val e = edit ?: return
@@ -512,27 +543,48 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
     fun saveLook(name: String) {
         val e = edit ?: return; val l = data.bake(e.recipe, "my-${System.currentTimeMillis()}", name)
-        book.add(l); e.step(e.recipe.load(l).copy(vibes = emptyMap())); say("Saved $name to your looks")
+        book.add(l)
+        e.step(e.recipe.load(l))
+        notice.value = Note("Saved $name", "Use in camera") {
+            setCamera(cam.copy(recipe = cam.recipe.load(l)))
+        }
     }
-    private var pendingLook: Look? = null
+    var incoming by mutableStateOf<List<Look>?>(null)
+    private var pendingPreset: (() -> String)? = null
+
+    fun preparePack(looks: List<Look>): String {
+        pendingPreset = { LookPack.encode(looks) }
+        return "My looks.shoegaze.json"
+    }
+
+    fun importPack(selected: List<Look>) {
+        try {
+            book.addAll(selected)
+            incoming = null
+            say("Added ${selected.size} to My looks")
+        } catch (_: java.io.IOException) { say("Couldn’t save looks. Check available storage.") }
+    }
+
     fun prepareLook(): String? {
         val recipe = edit?.recipe ?: return null
         val look = data.bake(recipe, "shared", data.lookOf(recipe).name)
-        pendingLook = look
+        pendingPreset = { LookCode.file(look) }
         return look.name.replace(Regex("[^a-zA-Z0-9 _-]"), "_") + ".shoegaze.json"
     }
 
     fun writeLook(uri: Uri?) {
-        val look = pendingLook ?: return
-        pendingLook = null
+        val encode = pendingPreset ?: return
+        pendingPreset = null
         if (uri == null) return
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {
+                    val text = encode()
                     (getApplication<Application>().contentResolver.openOutputStream(uri, "wt") ?: throw java.io.IOException())
-                        .bufferedWriter().use { it.write(LookCode.file(look)) }
+                        .bufferedWriter().use { it.write(text) }
                 }
-                Feedback.play(); say("Preset exported")
+                Feedback.play(); say("Export complete")
+            } catch (_: IllegalArgumentException) { say("Pack too large. Select fewer looks.")
             } catch (_: java.io.IOException) { say("Couldn't write the preset file") }
             catch (_: SecurityException) { say("Can't access this folder") }
         }
@@ -547,14 +599,17 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                         while (true) {
                             val n = reader.read(buffer)
                             if (n < 0) break
-                            require(length + n <= 131072)
+                            require(length + n <= LookPack.BYTES)
                             append(buffer, 0, n)
                         }
                     }
                 }
             }.getOrNull()
         }
-        if (text == null) say("Couldn't read this preset") else addLook(text)
+        if (text == null) return@launch say("Choose a preset or pack up to 4 MiB")
+        val pack = withContext(Dispatchers.Default) { LookPack.decode(text, data) }
+        if (pack != null) incoming = pack else addLook(text)
+
     }
 
     fun shareLook() { val e = edit ?: return; val l = data.bake(e.recipe, "shared", data.lookOf(e.recipe).name); card = l to LookCode.encode(l) }

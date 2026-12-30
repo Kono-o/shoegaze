@@ -13,7 +13,7 @@ android {
         minSdk = 26
         targetSdk = 36
         // Major, minor, patch, then a spare digit, so 0.0.1 is 10.
-        versionName = providers.gradleProperty("shoegaze.version").getOrElse("0.0.1")
+        versionName = providers.gradleProperty("shoegaze.version").getOrElse("0.0.2")
         versionCode = versionName!!.split('.').map(String::toInt).let { (a, b, c) -> (a * 10000 + b * 100 + c) * 10 }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Where updates come from. CI points this at a local file to try a whole update out.

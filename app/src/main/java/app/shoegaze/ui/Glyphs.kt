@@ -16,6 +16,27 @@ private fun glyph(name: String, vararg strokes: String, solid: String? = null) =
 private fun ring(x: Float, y: Float, r: Float) = "M${x - r} $y A$r $r 0 1 0 ${x + r} $y A$r $r 0 1 0 ${x - r} $y Z"
 
 object Glyphs {
+    val Swipe = glyph("swipe", "M2 12H22 M6 8L2 12L6 16 M18 8L22 12L18 16", ring(12f, 12f, 3f))
+    val Mesh = glyph("grid", "M3 8H21 M3 16H21 M8 3V21 M16 3V21")
+    val Layers = glyph("layers", "M2 8L12 3L22 8L12 13Z M3 12L12 17L21 12 M3 16L12 21L21 16")
+    val Cube = glyph("cube", "M3 7L12 2L21 7V17L12 22L3 17Z M3 7L12 12L21 7 M12 12V22 M8 5L17 9")
+    val Curves = glyph("curves", "M3 3V21H21 M4 17C16 17 7 6 21 6", ring(12f, 11.5f, 1.6f))
+    val Heal = glyph("heal", "M4 14L14 4Q20 0 21 7Q21 9 20 10L10 20Q4 24 3 17Q3 15 4 14Z M7 11L13 17 M11 7L17 13 M11 12H13 M12 11V13")
+    val Smile = glyph("smile", "M3 9Q12 13 21 9Q19 19 12 19Q5 19 3 9Z M5 13Q12 16 19 13 M12 11V14")
+    val Moon = glyph("moon", "M19 15A9 9 0 0 1 9 4A9 9 0 1 0 19 15Z M17 3V9 M14 6H20")
+    val Petal = glyph("bloom", "M12 8C5 0 1 5 8 12C0 19 5 23 12 16C19 23 24 19 16 12C23 5 19 0 12 8Z", ring(12f,12f,1.7f))
+    val Prism = glyph("prism", "M3 19L12 4L21 19Z M2 11L10 14L22 10 M15 14L22 14 M17 16L22 18")
+    val Contrast = glyph("contrast", ring(12f,12f,9f), solid = "M12 3V21A9 9 0 0 0 12 3Z")
+    val Grain = glyph("grain", solid = (0..3).joinToString(" ") { x -> (0..3).joinToString(" ") { y ->
+        ring(4.5f + 5*x, 4.5f + 5*y, .6f + (x+y)*.21f)
+    } })
+    val Stamp = glyph("stamp", "M4 16Q4 13 7 13H10V10C5 1 19 1 14 10V13H17Q20 13 20 16V18H4Z M5 21H19")
+    val Sliders = glyph("mixer", ring(8f,7f,2.5f), ring(16f,17f,2.5f), "M2 7H5 M11 7H22 M2 17H13 M19 17H22")
+    val Reel = glyph("reel", ring(11f,11f,9f), ring(8f,8f,1.5f), ring(14f,8f,1.5f), ring(8f,14f,1.5f), ring(14f,14f,1.5f), "M11 20H22")
+    val Frames = glyph("frames", "M2 6V3H16V6 M5 9V6H19V9 M8 10H22V21H8Z M3 12V16 M5 15V19")
+    val Scan = glyph("scan lines", "M3 4H21V20H3Z M6 8H18 M6 12H12 M15 12H20 M6 16H18")
+    val Drop = glyph("drop", "M12 2C10 6 5 10 5 14A7 7 0 1 0 19 14C19 10 14 6 12 2Z M8 14Q8 17 11 18")
+
     val Speaker = glyph("speaker", "M3 9H7L12 5V19L7 15H3Z M15 9Q18 12 15 15 M18 6Q24 12 18 18")
     val Vibrate = glyph("vibrate", "M8 5H16V19H8Z M5 7V17 M19 7V17 M2 10V14 M22 10V14")
     val Refresh = glyph("refresh", "M20 10A8 8 0 1 0 19 16 M20 4V10H14 M12 8V16 M9 13L12 16L15 13")

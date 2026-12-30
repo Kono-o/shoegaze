@@ -10,7 +10,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import androidx.compose.animation.core.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,7 +50,7 @@ fun CaptureBadge(s: CameraState, meters: Meters, modifier: Modifier, open: () ->
     }.semantics { contentDescription = "Capture settings"; stateDescription = label }, contentAlignment = Alignment.Center) {
         Row(Modifier.background(Color.Black.copy(.69f), PillShape).padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Box(Modifier.size(5.dp).background(LocalAccent.current.colour, PillShape))
+            androidx.compose.material3.Icon(if (s.mode.films) Glyphs.Film else Glyphs.Sensor, null, Modifier.size(15.dp), tint = LocalAccent.current.colour)
             Column(horizontalAlignment = Alignment.End) {
                 AnimatedContent(label, label = "output") { Text(it, style = Type.Meter, color = Color.White, maxLines = 1) }
                 if (s.settings.readings) {
@@ -75,14 +76,28 @@ private fun <T> OutputRow(icon: androidx.compose.ui.graphics.vector.ImageVector,
             androidx.compose.material3.Icon(icon, null, Modifier.size(18.dp), tint = tone)
             Text(title, style = Type.Small, color = Panel.Ink)
         }
-        Row(Modifier.fillMaxWidth().padding(top = 5.dp).clip(RoundedCornerShape(12.dp)).background(Panel.Lift).padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            options.forEach { (value, name) ->
-                val on = current == value
-                val background = androidx.compose.animation.animateColorAsState(if (on) tone else Color.Transparent, label = "choice")
-                Box(Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(9.dp)).background(background.value)
-                    .selectable(on, role = Role.RadioButton) { view.tick(); choose(value) }, contentAlignment = Alignment.Center) {
-                    Text(name, style = Type.Label, color = if (on) Panel.Black else Panel.Ink)
+        if (options.isEmpty()) return@Column
+        var hover by remember(options) { mutableStateOf<Int?>(null) }
+        val active = hover ?: options.indexOfFirst { it.first == current }
+        fun select(i: Int) {
+            if (options[i].first == current) return
+            view.land(); view.cue()
+            choose(options[i].first)
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 5.dp).clip(RoundedCornerShape(12.dp))
+            .background(Panel.Lift).padding(3.dp).scrubStops(options.size, { hover = it }, ::select)) {
+            val width = maxWidth / options.size
+            val offset by animateDpAsState(width * active, spring(.79f, 650f), label = "capture slider")
+            if (active >= 0) Box(Modifier.matchParentSize()) {
+                Box(Modifier.offset(x = offset).width(width).fillMaxHeight().padding(horizontal = 1.dp)
+                    .background(tone, RoundedCornerShape(9.dp)))
+            }
+            Row(Modifier.fillMaxWidth()) {
+                options.forEachIndexed { i, (_, name) ->
+                    Box(Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(9.dp))
+                        .selectable(i == active, role = Role.RadioButton) { select(i) }, contentAlignment = Alignment.Center) {
+                        Text(name, style = Type.Label, color = if (i == active) Panel.Black else Panel.Ink)
+                    }
                 }
             }
         }
@@ -156,11 +171,16 @@ fun CapturePanel(s: CameraState, a: CameraActions, close: () -> Unit, sideways: 
                     Modifier.padding(horizontal = 16.dp, vertical = 5.dp), style = Type.Small, color = Panel.Dim)
                 Picks(listOf(null to "Auto") + s.can.lenses.map { it to it.choice }, s.lens, { lens ->
                     a.set(s.copy(lens = lens, front = lens?.front ?: s.front))
-                })
+                }, symbol = { when {
+                    it == null -> Glyphs.Iris
+                    it.front -> Glyphs.Person
+                    it.diopters >= 10f -> Glyphs.Petal
+                    else -> Glyphs.Lens
+                } })
                 if (s.lens?.physical != null) Text("Use Auto for RAW, phone processing and QR scanning.",
                     Modifier.padding(horizontal = 16.dp, vertical = 5.dp), style = Type.Small, color = Panel.Dim)
                 if (s.can.focus && current != null && current.diopters >= 10f) {
-                    Switch("Macro focus", "Lock at the nearest focus distance.", s.pro.focus == 1f) {
+                    Switch("Macro focus", "Lock at the nearest focus distance.", s.pro.focus == 1f, leading = Glyphs.Petal) {
                         a.set(s.copy(pro = s.pro.copy(focus = if (it) 1f else null)))
                     }
                 }
@@ -176,7 +196,7 @@ fun CapturePanel(s: CameraState, a: CameraActions, close: () -> Unit, sideways: 
                 else Text("The requesting app selected 720p.", Modifier.padding(16.dp), style = Type.Small)
                 if (s.mode == Mode.Video) OutputRow(Glyphs.Motion, "Frames per second", s.can.rates.map { it to "$it" }, s.movieRate) { update(g.copy(fps = it)) }
                 OutputRow(Glyphs.Film, "Codec", listOf(false to "H.264", true to "HEVC"), g.small) { update(g.copy(small = it)) }
-                if (s.can.steady && s.mode == Mode.Video) Switch("Stabilisation", "Crops slightly to reduce shake.", g.steady) { update(g.copy(steady = it)) }
+                if (s.can.steady && s.mode == Mode.Video) Switch("Stabilisation", "Crops slightly to reduce shake.", g.steady, leading = Glyphs.Level) { update(g.copy(steady = it)) }
             } else {
                 val reason = when {
                     s.asked -> "The requesting app receives JPEG."
